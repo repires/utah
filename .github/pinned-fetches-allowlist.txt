@@ -1,0 +1,12 @@
+# Pinned-fetches gate exceptions (utah#902). One substring per line; a line
+# suppresses any finding whose printed text contains it. Keep each entry
+# next to the reason it is safe.
+
+# Digest follows the tag on the same line; the pull is digest-locked. The gate
+# strips only ":latest@sha256:", so RHHI's ":latest-builder@sha256:" needs its
+# own entry.
+os-minimal:latest@sha256:
+registry.access.redhat.com/hi/core-runtime:latest-builder@sha256:
+
+# rev-parse HEAD is compared to the pinned OGC_COMMIT right after the clone.
+--branch "$OGC_TAG" https://github.com/OpenGamingCollective/linux.git

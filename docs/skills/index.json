@@ -14,9 +14,9 @@
         "actions",
         "promotion"
       ],
-      "description": "build.yml contract gate, kernel-cache job, main/kernel matrix split, promote-testing-to-main and sync-main-to-testing, actions@v1 delegation. Use when changing .github/workflows/ or debugging a red run.",
-      "version": "1.0",
-      "last_updated": "2026-09-05",
+      "description": "Build and contract jobs, promotion, branch sync, parity and extension update workflows, reusable actions and Renovate pins. Use when editing GitHub Actions or debugging CI.",
+      "version": "1.5",
+      "last_updated": "2026-11-27",
       "doc_type": "reference"
     },
     {
@@ -34,13 +34,13 @@
       ],
       "description": "Layer discipline: COPY folding, late per-image ARGs, script staging, clean+lint in one layer. Use when modifying the Containerfile, adding a script, or investigating build time.",
       "version": "1.0",
-      "last_updated": "2026-09-18",
+      "last_updated": "2026-11-27",
       "doc_type": "policy"
     },
     {
       "id": "desktop-contract",
       "name": "desktop-contract",
-      "one_line_purpose": "Maintain Utah identity, Bluefin desktop defaults, and first-boot Flatpak policy.",
+      "one_line_purpose": "Maintain Bluefin Utah identity, Bluefin desktop defaults, and first-boot Flatpak policy.",
       "entry_point": "docs/skills/desktop-contract.md",
       "category": "contracts",
       "status": "active",
@@ -52,8 +52,45 @@
       ],
       "description": "The runtime desktop contract in contracts/bluefin-desktop.toml and its in-image verifiers. Use when changing branding, os-release, service presets, GNOME extensions, or first-boot Flatpak behavior.",
       "version": "1.0",
-      "last_updated": "2026-09-18",
+      "last_updated": "2026-11-27",
       "doc_type": "policy"
+    },
+    {
+      "id": "diagnosis",
+      "name": "diagnosis",
+      "one_line_purpose": "Route running-machine diagnosis to the shipped Utah guidance.",
+      "entry_point": "docs/skills/diagnosis.md",
+      "category": "contracts",
+      "status": "active",
+      "tags": [
+        "diagnosis",
+        "on-device",
+        "agent"
+      ],
+      "description": "Diagnose a running Utah machine using its shipped context and installed tool inventory.",
+      "version": "1.0",
+      "last_updated": "2026-10-28",
+      "doc_type": "procedure"
+    },
+    {
+      "id": "docs-parity",
+      "name": "docs-parity",
+      "one_line_purpose": "Reconcile Utah's README with the docs.projectbluefin.io/utah page before deleting duplicate prose.",
+      "entry_point": "docs/skills/docs-parity.md",
+      "category": "meta",
+      "status": "active",
+      "tags": [
+        "docs",
+        "readme",
+        "projectbluefin.io",
+        "renderer",
+        "parity",
+        "reconciliation"
+      ],
+      "description": "README is the upstream source for docs.projectbluefin.io/utah; the docs page is rendered at build time. Use when the README changes touch what the docs page shows, when the docs page gains a live component, or when reconciling the two for a release.",
+      "version": "1.0",
+      "last_updated": "2026-11-27",
+      "doc_type": "procedure"
     },
     {
       "id": "flavors",
@@ -69,13 +106,13 @@
       ],
       "description": "config/flavors.json is the single source for build, promote, and release matrices. Use when changing the flavor set or debugging a matrix that names an image nothing builds.",
       "version": "1.0",
-      "last_updated": "2026-09-05",
+      "last_updated": "2026-09-18",
       "doc_type": "procedure"
     },
     {
       "id": "kernel-cache",
       "name": "kernel-cache",
-      "one_line_purpose": "Understand and rebuild the OGC kernel and NVIDIA module cache image.",
+      "one_line_purpose": "Understand and rebuild the kernel cache image (patched Fedora kernel, OGC kernel, NVIDIA module).",
       "entry_point": "docs/skills/kernel-cache.md",
       "category": "image-build",
       "status": "active",
@@ -83,49 +120,71 @@
         "kernel",
         "nvidia",
         "ogc",
-        "cache"
+        "cache",
+        "btrfs",
+        "fsverity",
+        "secure-boot"
       ],
-      "description": "The kernel cache image, its content-hash tag, and unpack-or-compile behavior. Use when touching install-ogc-kernel.sh, install-nvidia.sh, Containerfile.kernel, or debugging flavored builds.",
+      "description": "The kernel cache image, its content-hash tag, and unpack-or-compile behavior. Use when touching install-fedora-kernel.sh, kernel-patches, install-ogc-kernel.sh, install-nvidia.sh, Containerfile.kernel, flavored builds, or Secure Boot status.",
       "version": "1.0",
-      "last_updated": "2026-09-19",
+      "last_updated": "2026-11-29",
       "doc_type": "reference"
     },
     {
       "id": "local-testing",
       "name": "local-testing",
-      "one_line_purpose": "Build, install, and boot Utah locally in a VM or live ISO.",
+      "one_line_purpose": "Build, install, and boot Utah locally in a VM or with the gnome-setup install medium.",
       "entry_point": "docs/skills/local-testing.md",
       "category": "testing",
       "status": "active",
       "tags": [
         "qemu",
         "bootc",
-        "iso",
+        "installer",
         "vm",
         "testing"
       ],
-      "description": "Local validation loop: build-ghcr, bootc install to-disk, QEMU/noVNC boot, live ISO boot paths, and Secure Boot strategy. Use when validating changes end-to-end or debugging boot, GDM, or live-session failures.",
+      "description": "Local validation loop: build-ghcr, bootc install to-disk, QEMU/noVNC boot, the gnome-setup install medium, and Secure Boot strategy. Use when validating changes end-to-end or debugging boot, GDM, or live-session failures.",
       "version": "1.0",
-      "last_updated": "2026-09-18",
+      "last_updated": "2026-12-02",
       "doc_type": "runbook"
     },
     {
       "id": "package-contract",
       "name": "package-contract",
-      "one_line_purpose": "Maintain Bluefin package parity and Utah's overlay manifest.",
+      "one_line_purpose": "Maintain Utah's base manifest, overlay and Dakota parity triage.",
       "entry_point": "docs/skills/package-contract.md",
       "category": "contracts",
       "status": "active",
       "tags": [
         "packages",
         "parity",
-        "bluefin",
+        "dakota",
         "contracts"
       ],
-      "description": "Bluefin parity contract: verbatim bluefin.toml, utah.toml overlay, [unavailable] rules, repository policy. Use when adding, removing, or debugging packages or parity/check-repos failures.",
-      "version": "1.0",
-      "last_updated": "2026-09-18",
+      "description": "Package contract: Utah-owned base.toml, utah.toml overlay, device firmware, [unavailable] rules, repository policy, Dakota gap triage (baselines/GAP.md). Use when adding, removing, or debugging packages or parity/check-repos failures.",
+      "version": "2.1",
+      "last_updated": "2026-11-24",
       "doc_type": "policy"
+    },
+    {
+      "id": "setup-hooks",
+      "name": "setup-hooks",
+      "one_line_purpose": "Change a first-boot setup hook without breaking the once-only contract.",
+      "entry_point": "docs/skills/setup-hooks.md",
+      "category": "meta",
+      "status": "active",
+      "tags": [
+        "hooks",
+        "first-boot",
+        "version-script",
+        "libsetup",
+        "bootupd"
+      ],
+      "description": "First-boot setup hooks stamp completion through libsetup.sh. Use when editing a hook, migrating one off the legacy `version-script` gate, or debugging a hook that never runs or runs every boot.",
+      "version": "1.0",
+      "last_updated": "2026-10-12",
+      "doc_type": "procedure"
     },
     {
       "id": "skill-improvement",
@@ -141,7 +200,7 @@
       ],
       "description": "The skill-improvement mandate for Utah \u2014 every session ships the work and the learning together. Use when completing a task and deciding whether to write or update a skill file.",
       "version": "1.0",
-      "last_updated": "2026-09-19",
+      "last_updated": "2026-10-07",
       "doc_type": "policy"
     }
   ]

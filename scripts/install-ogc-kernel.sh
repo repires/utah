@@ -45,11 +45,26 @@ DNF="$(command -v dnf5 || command -v dnf)"
 # nobody had yet needed the filesystem the disk is actually made of.
 # BTRFS_FS selects its own crc, zlib, lzo, zstd, raid6 and xor helpers, so
 # naming it is enough for olddefconfig to pull the rest in.
+#
+# VIDEO_DEV is the V4L2 core, which v4l2loopback (install-v4l2loopback.sh)
+# is built against: x86_64 defconfig has no media support at all, so without
+# it the gaming flavors could have no virtual camera, nor any camera (#291).
+#
+# CGROUP_BPF is how cgroup v2 enforces device access: crun loads a
+# BPF_PROG_TYPE_CGROUP_DEVICE program for every container it starts, and
+# systemd does the same for DevicePolicy=. defconfig enables BPF_SYSCALL
+# (below) but not CGROUP_BPF, so on the OGC kernel every podman run failed
+# with "crun: bpf create ``: Invalid argument". That broke the composefs
+# installer on the gaming flavors, which runs bootc install in a container
+# (#1129).
 required_config=(SCHED_CLASS_EXT NTSYNC ANDROID_BINDERFS
                  OVERLAY_FS SQUASHFS SQUASHFS_ZSTD EROFS_FS BTRFS_FS
                  BLK_DEV_LOOP ISO9660_FS BLK_DEV_DM DM_SNAPSHOT DM_CRYPT
                  CRYPTO_XTS FUSE_FS FS_VERITY
-                 SYSFB_SIMPLEFB DRM_SIMPLEDRM)
+                 SYSFB_SIMPLEFB DRM_SIMPLEDRM VIDEO_DEV USER_NS TUN
+                 INPUT_UINPUT ZSWAP CRYPTO_ZSTD CGROUP_BPF
+                 DRM_AMDGPU DRM_XE TCG_TPM TCG_TIS TCG_CRB
+                 VSOCKETS VIRTIO_VSOCKETS)
 verify_config() {
   local config="$1" symbol
   for symbol in "${required_config[@]}"; do
@@ -134,7 +149,7 @@ make defconfig
 # binderfs. Enabling DEBUG_INFO makes the build slower and the tree much larger,
 # which is the price of BTF; the kernel that ships is unaffected, since only
 # bzImage is installed and modules go through INSTALL_MOD_STRIP=1.
-scripts/config --enable BPF_SYSCALL --enable BPF_JIT \
+scripts/config --enable BPF_SYSCALL --enable BPF_JIT --enable CGROUP_BPF \
                --disable DEBUG_INFO_NONE \
                --enable DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
                --enable DEBUG_INFO_BTF \
@@ -148,12 +163,59 @@ scripts/config --module OVERLAY_FS --module SQUASHFS --enable SQUASHFS_ZSTD \
                --enable FS_VERITY
 # The firmware framebuffer as a KMS device (see required_config above), plus
 # the two paravirtual GPUs QEMU offers, so a VM gets a proper display rather
-# than the boot framebuffer. Native GPU drivers for real gaming hardware
-# (amdgpu, xe) are a separate decision: they need linux-firmware in the image,
-# which the install set does not carry yet (projectbluefin/utah#97).
+# than the boot framebuffer. Native GPU drivers for real gaming hardware:
+# amdgpu (with Display Core) for AMD GPUs and xe for Intel Arc / Battlemage,
+# backed by linux-firmware in packages/utah.toml. DRM_NOUVEAU is omitted
+# because the nvidia flavors use the proprietary open module.
+# DRM_CLIENT_SELECTION and DRM_FBDEV_EMULATION are enabled so drm_fb_helper
+# exports drm_fb_helper_set_suspend_unlocked, which the out-of-tree NVIDIA
+# kernel module builds against when DRM_TTM_HELPER is selected by amdgpu/xe.
 scripts/config --enable SYSFB --enable SYSFB_SIMPLEFB \
                --enable DRM --enable DRM_SIMPLEDRM \
-               --module DRM_VIRTIO_GPU --module DRM_BOCHS
+               --module DRM_VIRTIO_GPU --module DRM_BOCHS \
+               --module DRM_AMDGPU --enable DRM_AMD_DC --module DRM_XE \
+               --enable DRM_CLIENT_SELECTION --enable DRM_FBDEV_EMULATION
+# GNOME's Flatpak sandbox needs unprivileged user namespaces, and Tailscale
+# needs the TUN device. x86_64_defconfig leaves both off in the OGC kernel.
+scripts/config --enable NAMESPACES --enable USER_NS --module TUN
+# The testsuite drives key combos through /dev/uinput, and x86_64_defconfig
+# leaves that off too: without it the guest has no uinput device even after
+# `modprobe uinput`, and every uinput step errors (#741, smoke-b "Settings
+# closes cleanly via Ctrl+Q" on the gaming flavors). Module, as Fedora ships
+# it (CONFIG_INPUT_UINPUT=m); the harness modprobes it before use.
+scripts/config --module INPUT_UINPUT
+# The TPM: x86_64_defconfig has no TPM driver, so on the OGC kernel a machine's
+# TPM 2.0 was invisible. gnome-setup then saw no TPM and asked for a disk
+# passphrase instead of binding the root to it, and an install made on another
+# kernel could not unlock with TPM2 (hanthor/utah run 45742479307, both
+# gaming flavors). Built in, as Fedora ships them, so the initrd's
+# systemd-cryptsetup finds /dev/tpmrm0 without loading a module: TIS for
+# discrete and firmware TPMs (and QEMU's tpm-tis), CRB for Intel PTT and
+# AMD fTPM.
+scripts/config --enable TCG_TPM --enable TCG_TIS --enable TCG_CRB --enable HW_RANDOM_TPM
+# AF_VSOCK over virtio, the guest side of QEMU's vhost-vsock-pci: the E2E
+# harnesses log in to the live session over vsock with a per-run key (#1508),
+# and systemd's ssh generator only listens there when the kernel has it.
+# x86_64_defconfig has neither, so both gaming legs of Post-Testing E2E failed
+# "no SSH from the live ISO" (run 45858480299) while main and nvidia, on the
+# Fedora kernel, passed. Built in, as Fedora ships them.
+scripts/config --enable VSOCKETS --enable VIRTIO_VSOCKETS
+# Swap is a /var/swap/swapfile fronted by zswap, as on Dakota (#1224):
+# kargs.d/20-zswap.toml sets zswap.enabled=1 zswap.compressor=zstd on every
+# image, and x86_64_defconfig has neither, so the kargs would be ignored and
+# the swapfile would run uncompressed. Both built in: zswap initialises before
+# the initramfs could load a zstd module, and regenerate-initramfs.sh only has
+# to carry zstd when it is modular.
+scripts/config --enable ZSMALLOC --enable ZSWAP --enable CRYPTO_ZSTD
+# The V4L2 core for v4l2loopback (see required_config). VIDEO_DEV sits inside
+# `if MEDIA_SUPPORT`, in a menu that MEDIA_SUPPORT_FILTER (on by default
+# without EXPERT) hides, so it takes its default -- which is on only when a
+# media class such as MEDIA_CAMERA_SUPPORT is chosen. These are the values
+# Fedora's own f44 x86_64 config carries: MEDIA_SUPPORT=m, MEDIA_SUPPORT_FILTER
+# =y, MEDIA_CAMERA_SUPPORT=y, VIDEO_DEV=m. verify_config below checks the
+# outcome before anything is compiled.
+scripts/config --module MEDIA_SUPPORT --enable MEDIA_CAMERA_SUPPORT \
+               --module VIDEO_DEV
 scripts/config --set-str LOCALVERSION "-ogc1" --disable LOCALVERSION_AUTO
 make olddefconfig
 
@@ -174,6 +236,13 @@ require_config '^CONFIG_SCHED_CLASS_EXT=y$' CONFIG_SCHED_CLASS_EXT
 require_config '^CONFIG_NTSYNC=(y|m)$' CONFIG_NTSYNC
 require_config '^CONFIG_ANDROID_BINDERFS=y$' CONFIG_ANDROID_BINDERFS
 require_config '^CONFIG_DRM_SIMPLEDRM=y$' CONFIG_DRM_SIMPLEDRM
+require_config '^CONFIG_DRM_AMDGPU=(y|m)$' CONFIG_DRM_AMDGPU
+require_config '^CONFIG_DRM_AMD_DC=y$' CONFIG_DRM_AMD_DC
+require_config '^CONFIG_DRM_XE=(y|m)$' CONFIG_DRM_XE
+require_config '^CONFIG_DRM_FBDEV_EMULATION=y$' CONFIG_DRM_FBDEV_EMULATION
+require_config '^CONFIG_INPUT_UINPUT=(y|m)$' CONFIG_INPUT_UINPUT
+require_config '^CONFIG_ZSWAP=y$' CONFIG_ZSWAP
+require_config '^CONFIG_CRYPTO_ZSTD=y$' CONFIG_CRYPTO_ZSTD
 verify_config .config
 
 make modules_prepare

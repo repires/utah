@@ -20,12 +20,16 @@ jobs:
     permissions:
       contents: read
       actions: read
+      packages: read
     outputs:
       matrix: ${{ steps.inputs.outputs.matrix }}
       sha: ${{ steps.inputs.outputs.sha }}
       run: ${{ steps.inputs.outputs.run }}
+      digests: ${{ steps.inputs.outputs.digests }}
+      suites: ${{ steps.inputs.outputs.suites }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        timeout-minutes: 10
         with:
           persist-credentials: false
       - id: inputs
@@ -43,160 +47,343 @@ jobs:
           gh run download "$BUILD_RUN" --repo "$REPOSITORY" \
             --pattern 'image-digest-testing-*' --dir digests
           matrix=$(python3 scripts/resolve-e2e-inputs.py run.json digests "$REPOSITORY")
+          digests=$(jq -c 'reduce .include[] as $i ({}; . + {($i.image): $i.ref})' <<< "$matrix")
+          suites_json=$(python3 scripts/flavors.py suites)
+          missing=$(jq -r --argjson d "$digests" \
+            '[.[] | .image | select(($d[.]) == null or ($d[.] | length) == 0)]
+            | (if length == 0 then "" else ": \(join(", "))" end)' \
+            <<< "$suites_json")
+          if [ -n "$missing" ]; then
+            echo "::warning::testsuite: missing published exact-digest for flavor(s)$missing"
+          fi
           {
             echo "matrix=$matrix"
             echo "sha=$(jq -r .head_sha run.json)"
             echo "run=$BUILD_RUN"
+            echo "digests=$digests"
+            echo "suites=$suites_json"
           } >> "$GITHUB_OUTPUT"
 
-  luks:
+
+  # Before the privileged gnome-setup job pulls the new image, prove
+  # its SLSA provenance was produced by the reusable build workflow in
+  # projectbluefin/actions on utah/testing (utah#1018). The promotion release
+  # gate checks the cosign signature's identity; this checks the provenance
+  # attestation itself, so an image attested by any other workflow or repo -- or
+  # forged under this identity -- is rejected before those privileged jobs
+  # touch it. Gate gnome-setup on it so the check must
+  # pass first.
+  # (testsuite pulls the same digests without waiting on this job by design;
+  # it runs unprivileged in its own VM. It still gates :testing promotion:
+  # promote-to-testing needs it, #1329.)
+  verify-provenance:
     needs: resolve
     runs-on: ubuntu-26.04
-    timeout-minutes: 180
+    timeout-minutes: 60
     permissions:
       contents: read
-      packages: read
+      actions: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        timeout-minutes: 10
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      - name: Prepare ISO and QEMU host
-        run: |
-          set -euo pipefail
-          # These hosted-runner SDKs are unused by ISO composition.
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
-          sudo apt-get update
-          sudo apt-get install -y podman skopeo uidmap slirp4netns fuse-overlayfs \
-            squashfs-tools xorriso dosfstools mtools qemu-system-x86 qemu-utils \
-            ovmf sshpass ffmpeg tesseract-ocr
-          test -c /dev/kvm
-          sudo chmod a+rw /dev/kvm
-          test -r /dev/kvm && test -w /dev/kvm
-          mkdir -p output evidence
-          df -h .
-      - name: Pull exact published payload
+      - name: Verify the image's SLSA provenance
         env:
+          IMAGE_REF: ${{ matrix.ref }}
           GH_TOKEN: ${{ github.token }}
-          IMAGE_REF: ${{ matrix.ref }}
         run: |
           set -euo pipefail
-          echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          podman pull "$IMAGE_REF"
-          podman logout ghcr.io
-      - name: Compose disposable debug ISO
-        env:
-          IMAGE_REF: ${{ matrix.ref }}
-          UTAH_ISO_WORKDIR: ${{ runner.temp }}
-        run: |
-          set -euo pipefail
-          bash iso/scripts/build-iso.sh "$IMAGE_REF" "$PWD/output/utah-live.iso" \
-            "Utah CI Live" 1 "$IMAGE_REF" 2>&1 | tee evidence/iso-build.log
-      - name: Run existing LUKS install and desktop test
-        env:
-          IMAGE_REF: ${{ matrix.ref }}
-          UTAH_E2E_WORK: ${{ runner.temp }}/utah-luks-e2e
-          UTAH_E2E_REQUIRE_SCREENSHOTS: "1"
-          UTAH_E2E_REQUIRE_FASTFETCH: "1"
-          UTAH_E2E_RAM: "6144"
-          UTAH_E2E_CPUS: "2"
-        run: |
-          set -euo pipefail
-          bash iso/scripts/luks-e2e.sh "$PWD/output/utah-live.iso" "$IMAGE_REF" \
-            2>&1 | tee evidence/luks-test.log
-      - name: Record exact test provenance
-        env:
-          IMAGE_REF: ${{ matrix.ref }}
-          SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
-          BUILD_RUN: ${{ needs.resolve.outputs.run }}
-        run: |
-          set -euo pipefail
-          sha256sum output/utah-live.iso > evidence/iso.sha256
-          jq -n --arg image "$IMAGE_REF" --arg sha "$SOURCE_SHA" \
-            --arg build "$BUILD_RUN" --arg run "$GITHUB_RUN_ID" \
-            '{image:$image,source_sha:$sha,build_run:$build,e2e_run:$run}' \
-            > docs/verification/provenance.json
-          cp evidence/iso.sha256 docs/verification/
-      - name: Preserve diagnostics even on failure
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: iso-diagnostics-${{ matrix.image }}
-          retention-days: 14
-          if-no-files-found: warn
-          path: |
-            evidence/
-            ${{ runner.temp }}/utah-luks-e2e/*.log
-            ${{ runner.temp }}/utah-luks-e2e/fastfetch-ocr.txt
-            ${{ runner.temp }}/utah-luks-e2e/screenshots/
-      - name: Preserve passing verification record
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: iso-verified-${{ matrix.image }}
-          if-no-files-found: error
-          retention-days: 30
-          path: docs/verification/
-      # Never upload debug ISOs or test disks: they contain test passwords.
+          mkdir -p evidence
+          bash iso/scripts/verify-image-provenance.sh "$IMAGE_REF" 2>&1 | tee evidence/provenance.log
+  # The install gate (#1569): the gnome-setup medium (iso/raw, ADR-0001) built
+  # from the exact digest each flavor tests, then live boot, GUI install into
+  # LUKS2, first boot, gnome-initial-setup, bootc switch and rollback. It
+  # replaced the fisherman luks, lifecycle and production-iso jobs.
+  gnome-setup:
+    name: gnome-setup (${{ matrix.image }})
+    needs: [resolve, verify-provenance]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/image-installer.yml
+    with:
+      image_ref: ${{ matrix.ref }}
 
+  # Update a lived-in install of what users run today (:testing) to the tested
+  # digest, then roll back (scripts/upgrade-lifecycle.py). Every other job
+  # installs the new image fresh, so update-only regressions (the /home bind
+  # mount stranding /var/home paths, updates dropped at shutdown by the ESP
+  # automount over /boot) pass them all. It gates promotion: promote-to-testing
+  # needs it. It became a gate once :testing carried the /boot fix (ostree
+  # 2026.7, #1877) and passed six runs in a row on 2026-12-04.
+  upgrade-lifecycle:
+    needs: [resolve, verify-provenance]
+    runs-on: ubuntu-26.04
+    # Above the step budgets (checkout 10 + host 40 + resolve 10 + lifecycle
+    # 75 + upload), so a slow step fails as that step, with its own log.
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    env:
+      WORK: /mnt/upgrade-lifecycle
+      IMAGE_B: ${{ fromJSON(needs.resolve.outputs.digests)['utah'] }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        timeout-minutes: 10
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - name: Prepare host (podman storage and work dir on /mnt, QEMU, KVM)
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update
+          sudo apt-get install -y podman skopeo qemu-system-x86 qemu-utils ovmf
+          sudo mkdir -p /mnt/containers /var/lib/containers "$WORK"
+          sudo mount --bind /mnt/containers /var/lib/containers
+          test -c /dev/kvm && sudo chmod a+rw /dev/kvm
+          df -h / /mnt
+      - name: Resolve A, the digest :testing points at now
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_B" == *@sha256:* ]]
+          repo="${IMAGE_B%@*}"
+          digest=$(skopeo inspect --format '{{.Digest}}' "docker://$repo:testing")
+          echo "IMAGE_A=$repo@$digest" >> "$GITHUB_ENV"
+          echo "A=$repo@$digest  B=$IMAGE_B"
+      - name: Install A, live on it, update to B, roll back
+        id: lifecycle
+        timeout-minutes: 75
+        run: |
+          set -euo pipefail
+          if [[ "$IMAGE_A" == "$IMAGE_B" ]]; then
+            # A re-run after promote-to-testing moved :testing to B.
+            echo "::warning:::testing already is the tested digest; nothing to update across, no evidence produced."
+            exit 0
+          fi
+          sudo python3 scripts/upgrade-lifecycle.py --image-a "$IMAGE_A" --image-b "$IMAGE_B" \
+            --workdir "$WORK" --evidence "$WORK/evidence.json"
+      - name: Upload the lifecycle evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: upgrade-lifecycle
+          path: |
+            /mnt/upgrade-lifecycle/evidence.json
+            /mnt/upgrade-lifecycle/serial.log
+          if-no-files-found: warn
+
+  # Run the testsuite against each exact built digest, in parallel with the
+  # ISO jobs. It surfaces scenario results and desktop screenshots for every
+  # flavor, and it gates promotion: promote-to-testing needs it, so a red leg
+  # leaves :testing where it is and records no E2E evidence (#1329).
+  testsuite:
+    needs: resolve
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve.outputs.suites) }}
+    uses: projectbluefin/testsuite/.github/workflows/e2e.yml@fe388311344bfc90efa2d1ba70ff68aa2d01bfc9 # v1
+    with:
+      image: ${{ fromJSON(needs.resolve.outputs.digests)[matrix.image] }}
+      compose_image: false
+      suites: ${{ matrix.suites }}
+      test_repository: projectbluefin/testsuite
+      # The tests checked out must be the commit the e2e.yml above comes from,
+      # or workflow and tests drift apart (#946). Renovate bumps both together.
+      test_ref: fe388311344bfc90efa2d1ba70ff68aa2d01bfc9 # v1
+
+  # :testing is a ratchet over commits, not a mirror of the branch tip. The
+  # tested digests become :testing when their commit is the promoted commit or
+  # a descendant of it, however far main has moved meanwhile; an older commit,
+  # or a diverged one that is not strictly newer, refuses so nothing ever moves
+  # :testing backwards. See scripts/promotion-ratchet.py.
+  #
+  # This job is the only writer of :testing. The workflow-level concurrency
+  # group (utah-iso-e2e, cancel-in-progress: false) runs one E2E at a time, so
+  # two promotions never interleave.
+  #
+  # Only a run from main writes anything: the release gate trusts the commit
+  # statuses recorded here, and a dispatch from another ref runs another
+  # branch's copy of this file. Such a run still tests; it just cannot publish
+  # evidence or move a tag.
+  #
+  # Every E2E job must pass first, the testsuite matrix included (#1329): a red
+  # or skipped leg skips this job, so no evidence is recorded and no tag moves.
+  # There is no override; fix or scope the failing scenario upstream instead.
   promote-to-testing:
-    needs: [resolve, luks]
+    needs: [resolve, gnome-setup, testsuite, upgrade-lifecycle]
+    # Every flavor's gnome-setup install, the whole testsuite matrix, and the
+    # update from the current :testing must pass (#1329, #1569, #1821).
+    if: >-
+      ${{ !cancelled()
+      && needs.resolve.result == 'success'
+      && needs.gnome-setup.result == 'success'
+      && needs.testsuite.result == 'success'
+      && needs.upgrade-lifecycle.result == 'success' }}
     runs-on: ubuntu-26.04
     permissions:
       contents: read
       packages: write
+      statuses: write
     steps:
-      - name: Promote only the tested digests if still current
+      - name: Explain why nothing is published
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::warning::Not running from main (${GITHUB_REF}); E2E evidence is kept, but no status is recorded and no tag moves."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        timeout-minutes: 10
+        if: github.ref == 'refs/heads/main'
+        with:
+          persist-credentials: false
+      - name: Authenticate to GHCR
+        timeout-minutes: 15
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          command -v skopeo >/dev/null || { sudo apt-get update && sudo apt-get install -y skopeo; }
+          echo "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      # Recorded before the ratchet decides, because it is true whatever the
+      # ratchet says: this exact digest passed the gnome-setup install and the
+      # testsuite. The release gate reads it back per digest and per commit.
+      - name: Record E2E evidence for the tested digests
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
           MATRIX: ${{ needs.resolve.outputs.matrix }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/promotion-ratchet.py record
+      - name: Decide whether the tested commit may advance :testing
+        id: ratchet
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+          MATRIX: ${{ needs.resolve.outputs.matrix }}
+        run: python3 scripts/promotion-ratchet.py decide
+      - name: Move :testing to the tested digests
+        if: github.ref == 'refs/heads/main' && steps.ratchet.outputs.action == 'promote'
+        env:
+          MATRIX: ${{ needs.resolve.outputs.matrix }}
         run: |
           set -euo pipefail
-          current=$(gh api "repos/$REPOSITORY/commits/testing" --jq .sha)
-          if [[ "$current" != "$SOURCE_SHA" ]]; then
-            echo "Superseded build: retaining evidence without moving tags."
-            exit 0
-          fi
-          sudo apt-get update && sudo apt-get install -y skopeo
-          echo "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Sequential, not atomic. A failure part-way leaves some flavors on
+          # the new commit; rerunning this job (or the next descendant E2E)
+          # completes it, because the ratchet accepts the same commit for any
+          # flavor still behind it.
           while IFS= read -r ref; do
             skopeo copy --all --preserve-digests "docker://$ref" "docker://${ref%@*}:testing"
           done < <(jq -r '.include[].ref' <<< "$MATRIX")
 
   documentation:
-    needs: [resolve, luks]
+    needs: [resolve, gnome-setup]
+    if: >-
+      ${{ !cancelled()
+      && needs.resolve.result == 'success'
+      && needs.gnome-setup.result == 'success' }}
     runs-on: ubuntu-26.04
+    # The workflow token still pushes the `verification` record branch. The
+    # README pull request is opened with the mergeraptor App token below, so
+    # its normal pull_request checks run and the hive treats it as a trusted
+    # bot PR; a PR opened with the workflow token gets no checks of its own.
     permissions:
       contents: write
-      pull-requests: write
       actions: read
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        timeout-minutes: 10
         with:
           ref: main
-      - name: Download passing main-desktop screenshots
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      - name: Download the passing main-flavor install record
+        timeout-minutes: 10
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: iso-verified-utah
-          path: docs/verification
+          name: image-installer-utah
+          path: ${{ runner.temp }}/gnome-setup
+      # The record: every stage's screenshot and the provenance of this run.
+      - name: Assemble the verification record
+        env:
+          SRC: ${{ runner.temp }}/gnome-setup
+          RECORD: ${{ runner.temp }}/verification
+          SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+          IMAGE_REF: ${{ fromJSON(needs.resolve.outputs.digests)['utah'] }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RECORD"
+          cp -a "$SRC/e2e/screenshots" "$RECORD/screenshots"
+          [[ -d "$SRC/e2e/evidence" ]] && cp -a "$SRC/e2e/evidence" "$RECORD/evidence"
+          jq -n --arg sha "$SOURCE_SHA" --arg run "$GITHUB_RUN_ID" --arg image "$IMAGE_REF" \
+            '{source_sha: $sha, e2e_run: $run, image: $image, installer: "gnome-setup"}' > "$RECORD/provenance.json"
+      # The record lives on a single-commit orphan branch, force-pushed each
+      # time, so screenshots never accumulate in main's history.
+      - name: Publish the verification record branch
+        id: publish
+        env:
+          RECORD: ${{ runner.temp }}/verification
+          SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test -f "$RECORD/screenshots/14-first-boot-fastfetch.png"
+          git worktree add --orphan -b verification "$RUNNER_TEMP/record"
+          cp -a "$RECORD/." "$RUNNER_TEMP/record/"
+          git -C "$RUNNER_TEMP/record" add -A
+          git -C "$RUNNER_TEMP/record" \
+            -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "verification record for ${SOURCE_SHA}"
+          git -C "$RUNNER_TEMP/record" push --force origin HEAD:refs/heads/verification
+          # The record is a single-commit orphan; capture its exact commit so the
+          # README evidence links pin to it instead of the mutable `verification`
+          # branch, which always resolves to the latest force-push.
+          echo "record_commit=$(git -C "$RUNNER_TEMP/record" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Refresh README evidence link
-        run: python3 scripts/update-e2e-readme.py
-      - name: Propose updated verification record
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8
+        env:
+          RECORD: ${{ runner.temp }}/verification
+          RECORD_COMMIT: ${{ steps.publish.outputs.record_commit }}
+        run: python3 scripts/update-e2e-readme.py "$RECORD"
+      # Only trusted main may mint the App token and open the PR; a dispatch
+      # on any other ref publishes the record branch but proposes nothing.
+      - name: Get repository-scoped mergeraptor token
+        if: github.repository_owner == 'projectbluefin' && github.ref == 'refs/heads/main'
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
+          client-id: ${{ secrets.MERGERAPTOR_APP_ID }}
+          private-key: ${{ secrets.MERGERAPTOR_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Propose updated verification link
+        if: github.repository_owner == 'projectbluefin' && github.ref == 'refs/heads/main'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        with:
+          token: ${{ steps.app-token.outputs.token }}
           branch: automation/iso-verification
-          title: 'docs: refresh verified ISO screenshots'
-          commit-message: 'docs: refresh verified ISO screenshots'
+          title: 'docs: refresh verified ISO record link'
+          commit-message: 'docs: refresh verified ISO record link'
           body: |
-            Screenshots from the existing LUKS ISO test, after every configured flavor passed.
+            The gnome-setup install passed for every configured flavor. Screenshots and provenance were published to the `verification` branch.
             Source commit: ${{ needs.resolve.outputs.sha }}
             Build: https://github.com/${{ github.repository }}/actions/runs/${{ needs.resolve.outputs.run }}
             ISO E2E: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
-            Exact image reference and ISO checksum are in docs/verification/.
           add-paths: |
             README.md
-            docs/verification/

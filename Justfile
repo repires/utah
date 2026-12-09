@@ -16,10 +16,25 @@ default:
 # under tests/ that holds test modules. Bare `unittest discover` rooted at
 # tests/ skipped subdirectories such as tests/unit/ silently -- it reported
 # OK whether the tests there passed, failed, or never ran.
+#
+# The third-party modules the suite needs are declared in
+# tests/requirements.txt, not installed silently here. A quiet `pip install ||
+# true` hid its own failure: the modules stayed missing and the suite reported
+# 46 errors that read like regressions instead of one message naming the
+# dependency.
 test:
     #!/usr/bin/env bash
     set -euo pipefail
-    pip install --quiet pyyaml 2>/dev/null || true
+    missing=()
+    for module in yaml jsonschema; do
+        python3 -c "import ${module}" 2>/dev/null || missing+=("${module}")
+    done
+    if [ ${#missing[@]} -gt 0 ]; then
+        echo "host test dependencies missing: ${missing[*]}" >&2
+        echo "they are declared in tests/requirements.txt; install them with:" >&2
+        echo "    pip install -r tests/requirements.txt" >&2
+        exit 1
+    fi
     python3 tests/run_suite.py
 
 check:
@@ -31,48 +46,62 @@ check:
     # the E2E matrix, and iso/scripts/live-kernel.py, which runs mid-ISO-build
     # -- so a parse error in them surfaced minutes into a build instead of here.
     python3 scripts/check-script-syntax.py
+    # The "definition of green" contract: every declared blocking gate must
+    # really block (see .github/green-criteria.yml). Fails before a build if a
+    # gate is missing, skippable, or stale.
+    python3 scripts/green_contract.py --repo .
+    test -f .github/green-criteria.yml
     test -f Containerfile
-    test -f packages/bluefin.toml
-    test -f packages/.bluefin-parity-ref
+    test -f packages/base.toml
     test -f packages/utah.toml
     test -f packages/utah-packages.repo
     test -f system_files/shared/usr/lib/systemd/system-preset/85-utah-desktop.preset
     test -f system_files/shared/usr/lib/systemd/system/bootc-unified-storage.service.d/10-utah-local-test.conf
-    grep -q 'enable gdm.service' system_files/shared/usr/lib/systemd/system-preset/85-utah-desktop.preset
-    grep -q 'enable ublue-system-setup.service' system_files/shared/usr/lib/systemd/system-preset/85-utah-desktop.preset
+    # Enable-by-default as on Dakota (#1233): the catch-all that outranks
+    # Hummingbird's 99-default-disable, applied at build time.
+    grep -qx 'enable \*' system_files/shared/usr/lib/systemd/system-preset/98-utah-enable-default.preset
+    grep -qx 'systemctl preset-all' scripts/configure-services.sh
     grep -q 'disable bootc-fetch-apply-updates.timer' system_files/shared/usr/lib/systemd/system-preset/85-utah-desktop.preset
     grep -q 'disable bootc-fetch-apply-updates.service' system_files/shared/usr/lib/systemd/system-preset/85-utah-desktop.preset
     grep -q 'bootc-fetch-apply-updates.timer' scripts/configure-services.sh
+    # The serial getty is a Hummingbird server leftover that spams the journal
+    # on machines without a serial port; the mask and the preset must both
+    # survive, and the contract has to declare the mask. See #103.
+    grep -q 'serial-getty@ttyS0.service' system_files/shared/usr/lib/systemd/system-preset/85-utah-desktop.preset
+    grep -q 'systemctl mask serial-getty@ttyS0.service' scripts/configure-services.sh
+    grep -q 'ln -sf /dev/null /usr/lib/systemd/system/serial-getty@ttyS0.service' scripts/configure-services.sh
+    grep -q 'serial-getty@ttyS0.service' contracts/bluefin-desktop.toml
     test -f scripts/configure-services.sh
     test -f scripts/configure-branding.sh
     test -f scripts/verify-desktop-contract.py
     test -f scripts/verify-gnome-extensions.py
     test -f scripts/mirror-shim.sh
+    test -f scripts/install-v4l2loopback.sh
+    test -f scripts/pin-build-mtimes.py
+    test -f scripts/podman-epoch-args.sh
+    test -f scripts/check-reproducible-build.sh
+    test -f packages/RPM-GPG-KEY-fedora-44-primary
     test -f contracts/bluefin-desktop.toml
     # The reusable image workflow checks out this repository without
     # submodules. Populate them here before validating the source contract;
     # otherwise CI reports every extension as missing while a developer clone
     # (or the contract workflow's recursive checkout) passes.
-    git submodule update --init --recursive
+    if [ "${CI:-}" = "true" ]; then
+        bash .github/scripts/update-submodules-with-retry.sh --force
+    else
+        bash .github/scripts/update-submodules-with-retry.sh
+    fi
     python3 scripts/verify-desktop-contract.py --check contracts/bluefin-desktop.toml
     python3 scripts/verify-gnome-extensions.py --source
+    # Every Dakota item Utah lacks must be triaged (baselines/triage.toml).
+    python3 scripts/image-baseline.py check
     grep -q '/system_files/bluefin' Containerfile
-    grep -q 'flatpak-preinstall.service' scripts/configure-services.sh
+    grep -q '"flatpak-preinstall.service"' contracts/bluefin-desktop.toml
     grep -q 'flathub.flatpakrepo' scripts/configure-services.sh
-    test -f iso/live/Containerfile
-    test -f iso/live/src/configure-live.sh
-    test -f iso/live/src/install-flatpaks.sh
-    test -f iso/live/src/etc/bootc-installer/images.json
-    test -f iso/live/src/etc/bootc-installer/recipe.json
-    test -f iso/scripts/build-iso.sh
-    python3 -m json.tool iso/live/src/etc/bootc-installer/images.json >/dev/null
-    python3 -m json.tool iso/live/src/etc/bootc-installer/recipe.json >/dev/null
-    grep -q 'org.bootcinstaller.Installer' iso/live/src/install-flatpaks.sh
-    grep -q 'containers-storage' iso/scripts/build-iso.sh
-    grep -q 'UTAH_LIVE' iso/scripts/build-iso.sh
-    grep -q 'Documented exception (Issue #22)' iso/scripts/build-iso.sh
-    if grep -q 'rd.utah.isofile' iso/scripts/build-iso.sh; then echo "rd.utah.isofile found in build-iso.sh" >&2; exit 1; fi
-    if grep -q 'loopback.cfg' iso/scripts/build-iso.sh; then echo "loopback.cfg found in build-iso.sh" >&2; exit 1; fi
+    # The install path is the gnome-setup medium (iso/raw, #1569).
+    test -f iso/raw/Containerfile
+    test -f iso/raw/build-raw-image.sh
+    test -f iso/raw/raw_e2e.py
     grep -q 'ENABLE_SSHD' Containerfile
     grep -q 'ENABLE_SSHD="${ENABLE_SSHD:-0}"' Justfile
     grep -q 'ARG PACKAGE_IMAGE_SHA=' Containerfile
@@ -91,11 +120,16 @@ check:
     # Every executable release asset fetched during composition must be pinned
     # and verified; no build may resolve a mutable latest release.
     python3 scripts/check-download-integrity.py
+    # Reject unpinned Python installs before running the rest of the suite.
+    python3 tests/test_python_install_pins.py
     # The status page's package grid is generated from the manifests; a stale
     # committed copy would publish a list the image no longer installs.
     python3 scripts/generate-site-data.py --check
-    python3 scripts/install-packages.py --check --repos-dir packages packages/bluefin.toml
-    python3 scripts/verify-rpm-contract.py --check packages/bluefin.toml
+    # README.md and docs/skills/package-contract.md quote the same package
+    # counts by hand; catch it before the manifests move and the prose does not.
+    python3 scripts/check-doc-counts.py
+    python3 scripts/install-packages.py --check --repos-dir packages packages/base.toml
+    python3 scripts/verify-rpm-contract.py --check packages/base.toml
     # run the host-side unit suite (tests/test_*.py) via its dedicated recipe
     just test
     grep -qE 'reusable-build\.yml@(v1|[0-9a-f]{40} # v1)$' .github/workflows/build.yml
@@ -107,15 +141,24 @@ check:
          <(grep -m1 '^ARG BASE_IMAGE=' Containerfile.kernel)
     python3 scripts/flavors.py list >/dev/null
     python3 scripts/check_workflow_outputs.py
-    pip install --quiet jsonschema 2>/dev/null || true
     bash scripts/check-skill-frontmatter.sh
     bash scripts/check-skill-index.sh
     python3 scripts/generate_skill_index.py --check
-    # No workflow may carry its own copy of the flavor list. That drift is what
-    # config/flavors.json exists to stop: narrowing the build matrix while
+    python3 scripts/generate_agent_context.py --check
+    # Neither workflows nor the Justfile may carry their own copy of the flavor
+    # list or flavored image names. That drift is what config/flavors.json and
+    # scripts/flavors.py exist to stop: narrowing the build matrix while
     # promote and release still name images nothing produces fails late.
-    if grep -rn 'utah-nvidia\|utah-gaming' .github/workflows/; then
+    if grep -rnE 'utah-(nvidia|gaming)' .github/workflows/; then
       echo 'no workflow may name a flavored image; read it from config/flavors.json' >&2
+      exit 1
+    fi
+    if grep -nE '(utah|\{\{ image \}\})-(nvidia|gaming)' Justfile; then
+      echo 'no recipe may name a flavored image; use flavors.py image' >&2
+      exit 1
+    fi
+    if grep -rnE 'utah-(nvidia|gaming)' iso/scripts/; then
+      echo 'no ISO script may name a flavored image; use flavors.py image' >&2
       exit 1
     fi
 
@@ -130,70 +173,159 @@ check-desktop-contract image_ref="localhost/utah:testing":
       -v "$PWD/scripts/verify-desktop-contract.py:/tmp/verify-desktop-contract.py:ro" \
       "{{ image_ref }}" /tmp/verify-desktop-contract.py /tmp/bluefin-desktop.toml
     podman run --rm --entrypoint /usr/bin/python3 \
-      "{{ image_ref }}" /usr/local/libexec/utah-verify-gnome-extensions
+      -v "$PWD/scripts/verify-gnome-extensions.py:/tmp/verify-gnome-extensions.py:ro" \
+      "{{ image_ref }}" /tmp/verify-gnome-extensions.py
 
 # Fail fast when a contract package is in none of the repositories the image
-# actually enables, instead of discovering it twenty minutes into a build.
+# actually enables, or when the pinned Common image's system Flatpak list has
+# drifted from contracts/bluefin-desktop.toml, instead of discovering it twenty
+# minutes into a build.
 #
-# The pinned base image is pulled from a remote registry here, so a CDN that
-# drops a blob mid-read fails this gate before a single package is evaluated.
-# Exit 125 is the container engine refusing to run the container at all, which
-# is that failure and not a verdict about the package set. The flavor builds
-# already retry their registry work, and this gate gates them, so a transient
-# here is strictly more expensive than one there. Retry 125 and nothing else:
-# a real resolution failure must stay immediate and loud rather than paying for
-# three slow dnf resolves to reach the same answer.
+# The pinned Common and base images are pulled from remote registries here, so a
+# CDN that drops a blob mid-read fails this gate before a single package is
+# evaluated. Exit 125 is the container engine refusing to create or run the
+# container at all, which is that failure and not a verdict about the contract.
+# The flavor builds already retry their registry work, and this gate gates them,
+# so a transient here is strictly more expensive than one there. Retry 125 and
+# nothing else: a real mismatch or resolution failure must stay immediate and
+# loud rather than paying for three slow attempts to reach the same answer.
 #
-# Resolves dependencies on the pinned base and package image. Needs podman and network.
+# Checks the pinned Common Brewfile against [flatpak].apps, then resolves
+# dependencies on the pinned base and package image, and finally probes each
+# [unavailable] entry the same way. Needs podman and network.
 check-repos:
     #!/usr/bin/env bash
     set -uo pipefail
-    for attempt in 1 2 3; do
-      python3 scripts/check-repo-availability.py packages/bluefin.toml packages/utah.toml
+    python3 scripts/check-retag-names.py || exit "$?"
+    check_common_flatpaks() {
+      local common_image common_sha common_ref tmp cid status
+      common_image="$(sed -n 's/^ARG COMMON_IMAGE=//p' Containerfile | head -n 1)"
+      common_sha="$(sed -n 's/^ARG COMMON_IMAGE_SHA=//p' Containerfile | head -n 1)"
+      common_ref="$(sed -n 's/^ARG COMMON_IMAGE_REF=//p' Containerfile | head -n 1)"
+      common_ref="${common_ref//\$\{COMMON_IMAGE\}/${common_image}}"
+      common_ref="${common_ref//\$\{COMMON_IMAGE_SHA\}/${common_sha}}"
+      if [[ ! "$common_ref" =~ ^[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}$ ]]; then
+        echo "check-repos: expected digest-pinned COMMON_IMAGE_REF in Containerfile, got '${common_ref}'" >&2
+        return 1
+      fi
+      tmp="$(mktemp -d "${TMPDIR:-/tmp}/utah-common-flatpaks.XXXXXX")" || return 1
+      cid=""
+      status=0
+      # Common is a scratch data image (no entrypoint/cmd), so pass a dummy
+      # command to podman create; it is never started, only copied from.
+      for attempt in 1 2 3; do
+        cid="$(podman create "$common_ref" true)"
+        status=$?
+        if [ "$status" -eq 0 ]; then
+          break
+        fi
+        if [ "$status" -ne 125 ]; then
+          rm -rf "$tmp"
+          return "$status"
+        fi
+        echo "check-repos: container engine could not create Common container (exit 125), attempt ${attempt}/3" >&2
+        if [ "$attempt" -ne 3 ]; then
+          sleep $(( attempt * 15 ))
+        fi
+      done
+      if [ "$status" -ne 0 ]; then
+        echo "check-repos: giving up after 3 engine failures; the registry is not serving ${common_ref}" >&2
+        rm -rf "$tmp"
+        return 125
+      fi
+      if [ -z "$cid" ]; then
+        echo "check-repos: podman create returned an empty container ID for ${common_ref}" >&2
+        rm -rf "$tmp"
+        return 1
+      fi
+      # Containerfile copies /system_files/bluefin from common into /.
+      podman cp "${cid}:/system_files/bluefin/usr/share/ublue-os/homebrew/system-flatpaks.Brewfile" \
+        "${tmp}/system-flatpaks.Brewfile"
       status=$?
-      if [ "$status" -ne 125 ]; then
-        exit "$status"
+      podman rm -f "$cid" >/dev/null 2>&1 || true
+      if [ "$status" -ne 0 ]; then
+        echo "check-repos: could not copy system-flatpaks.Brewfile from ${common_ref}" >&2
+        rm -rf "$tmp"
+        return 1
       fi
-      echo "check-repos: container engine could not run (exit 125), attempt ${attempt}/3" >&2
-      if [ "$attempt" -ne 3 ]; then
-        sleep $(( attempt * 15 ))
-      fi
-    done
-    echo "check-repos: giving up after 3 engine failures; the registry is not serving the pinned image" >&2
-    exit 125
+      python3 scripts/verify-desktop-contract.py --compare-flatpaks \
+        "${tmp}/system-flatpaks.Brewfile" contracts/bluefin-desktop.toml
+      status=$?
+      rm -rf "$tmp"
+      return "$status"
+    }
+    check_common_flatpaks || exit "$?"
+    gate() {
+      for attempt in 1 2 3; do
+        python3 scripts/check-repo-availability.py "$@"
+        status=$?
+        if [ "$status" -ne 125 ]; then
+          return "$status"
+        fi
+        echo "check-repos: container engine could not run (exit 125), attempt ${attempt}/3" >&2
+        if [ "$attempt" -ne 3 ]; then
+          sleep $(( attempt * 15 ))
+        fi
+      done
+      echo "check-repos: giving up after 3 engine failures; the registry is not serving the pinned image" >&2
+      return 125
+    }
+    gate packages/base.toml packages/utah.toml || exit "$?"
+    gate --check-unavailable packages/base.toml packages/utah.toml
 
-# packages/bluefin.toml is a verbatim copy of Bluefin's base.toml pinned to
-# the revision in packages/.bluefin-parity-ref.  Drift here is a parity bug,
-# so make it loud rather than letting it accumulate quietly.
-check-parity:
+# Verify Red Hat's signature on every Red Hat Hardened Images pin
+# (registry.access.redhat.com/hi/<name>:<tag>@sha256:<digest>) in the
+# Containerfiles. config/redhat-hi-cosign.pub is the public key block of Red
+# Hat's release key 3 (https://security.access.redhat.com/data/63405576.txt).
+# Red Hat signs with that key and does not use the transparency log, hence
+# --insecure-ignore-tlog. Fails when no pin is left, so the CI step goes with
+# the last one. Needs cosign and network.
+verify-rhhi-signatures:
     #!/usr/bin/env bash
     set -euo pipefail
-    ref=$(tr -d '[:space:]' < packages/.bluefin-parity-ref)
-    if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
-      echo "packages/.bluefin-parity-ref must contain a full 40-character commit SHA" >&2
+    mapfile -t refs < <(grep -rhoE 'registry\.access\.redhat\.com/hi/[a-z0-9._-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' \
+      Containerfile Containerfile.kernel iso | sort -u)
+    if [ "${#refs[@]}" -eq 0 ]; then
+      echo "verify-rhhi-signatures: no Red Hat Hardened Images pin found" >&2
       exit 1
     fi
-    upstream=$(mktemp)
-    trap 'rm -f "$upstream"' EXIT
-    curl -fsSL -o "$upstream" \
-      "https://raw.githubusercontent.com/projectbluefin/bluefin/${ref}/build_files/packages/base.toml"
-    if diff -u "$upstream" packages/bluefin.toml; then
-      echo "packages/bluefin.toml matches projectbluefin/bluefin@${ref}"
-    else
-      echo "packages/bluefin.toml has drifted from projectbluefin/bluefin@${ref}" >&2
+    for ref in "${refs[@]}"; do
+      cosign verify --key config/redhat-hi-cosign.pub --insecure-ignore-tlog "$ref" >/dev/null
+      echo "verified: $ref"
+    done
+
+# Re-measure Utah against Dakota, its parity target: Dakota's element list from
+# its SBOM, then the user-visible files inside both images. Needs podman and
+# gh. Then review baselines/GAP.md and triage new gaps.
+baselines dakota="ghcr.io/projectbluefin/dakota:testing" utah="ghcr.io/projectbluefin/utah:testing":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Dakota's publish.yml runs only for its `testing` and `next` branches;
+    # `testing` publishes the image measured here. The SBOM comes first:
+    # extract names each Dakota file's owner from elements.tsv.
+    dakota_branch=testing
+    run=$(gh run list -R projectbluefin/dakota -w publish.yml -b "$dakota_branch" -s success -L 20 \
+      --json databaseId --jq '.[].databaseId' | while read -r id; do
+        if gh api "repos/projectbluefin/dakota/actions/runs/$id/artifacts" \
+          --jq '.artifacts[].name' | grep -x sbom-dakota >/dev/null; then
+          echo "$id"
+          break
+        fi
+      done)
+    if [ -z "$run" ]; then
+      echo "no successful projectbluefin/dakota publish.yml run on $dakota_branch in the last 20 has an sbom-dakota artifact" >&2
       exit 1
     fi
+    python3 scripts/image-baseline.py dakota "$run" baselines/dakota
+    for pair in "{{ dakota }} dakota" "{{ utah }} utah"; do
+      read -r image dir <<<"$pair"
+      podman pull -q "$image" >/dev/null
+      python3 scripts/image-baseline.py extract "$image" "baselines/$dir"
+    done
+    python3 scripts/image-baseline.py gap
 
 image_name base_name stream flavor:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    case "{{ flavor }}" in
-      main) echo "{{ image }}" ;;
-      nvidia) echo "{{ image }}-nvidia" ;;
-      gaming) echo "{{ image }}-gaming" ;;
-      nvidia-gaming) echo "{{ image }}-nvidia-gaming" ;;
-      *) echo "unknown Utah image flavor: {{ flavor }}" >&2; exit 2 ;;
-    esac
+    @python3 scripts/flavors.py image "{{ flavor }}"
 
 generate-default-tag stream build_number:
     @echo "{{ stream }}"
@@ -221,28 +353,59 @@ build-ghcr base_name stream flavor kernel_pin="":
     #!/usr/bin/env bash
     set -euo pipefail
     version="{{ stream }}-$(date -u +%Y%m%d)-$(git rev-parse --short HEAD)"
-    case "{{ flavor }}" in
-      main) image_name="{{ image }}" ;;
-      nvidia) image_name="{{ image }}-nvidia" ;;
-      gaming) image_name="{{ image }}-gaming" ;;
-      nvidia-gaming) image_name="{{ image }}-nvidia-gaming" ;;
-      *) echo "unknown Utah image flavor: {{ flavor }}" >&2; exit 2 ;;
-    esac
+    image_name="$(python3 scripts/flavors.py image '{{ flavor }}')"
     # The kernel cache image and the layer cache below are both published
     # private by default, and the reusable build workflow only logs in to GHCR
     # for non-PR events -- so pulling either would 401 on exactly the runs that
     # need them most.  It passes GITHUB_TOKEN through to this recipe, so use it.
     if [ -n "${GITHUB_TOKEN:-}" ]; then
+      auth_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/utah-registry.XXXXXX")"
+      trap 'rm -rf "$auth_dir"' EXIT
+      export DOCKER_CONFIG="$auth_dir" REGISTRY_AUTH_FILE="$auth_dir/config.json"
       echo "${GITHUB_TOKEN}" | podman login ghcr.io -u "${GITHUB_ACTOR:-x}" --password-stdin
     fi
-    # main builds neither the OGC kernel nor an NVIDIA module, so it keeps the
-    # pristine Hummingbird base and does not pull the cache image at all.  The
-    # other three take the cache image as their base; the install scripts find
-    # /utah-cache there and unpack rather than compile.
-    base_args=()
-    if [ "{{ flavor }}" != main ]; then
+    # Every flavor takes the kernel cache image as its base: its distribution
+    # kernel is Fedora's rebuilt with the btrfs fs-verity fix, which main needs
+    # as much as the rest (scripts/install-fedora-kernel.sh).  The OGC and
+    # NVIDIA flavors also find /utah-cache there and unpack rather than compile.
+    # BASE_IMAGE overrides it with a local `just build-kernel-cache` result, as
+    # unsigned development input -- for a change to the cache's own inputs,
+    # whose tag is not published yet. CI never takes the override.
+    if [ -n "${BASE_IMAGE:-}" ] && [ "${GITHUB_ACTIONS:-false}" != true ]; then
+      echo "Building on the local kernel cache ${BASE_IMAGE} (unverified)"
+      base_args=(--build-arg BASE_IMAGE="${BASE_IMAGE}")
+    else
       cache_ref="$(./scripts/kernel-cache-tag.sh)"
       cache_ref="ghcr.io/{{ repo_organization }}/{{ kernel_cache_image }}:${cache_ref}"
+      # Verify immutable bytes, never a mutable tag that FROM can re-resolve.
+      # The reusable builder runs this via sudo, whose secure_path drops tools
+      # installed through GITHUB_PATH. Bootstrap a checksummed binary outside
+      # the context in CI and invoke it by absolute path; local builds require it.
+      # Keep this the version sigstore/cosign-installer gives kernel_cache:
+      # cosign 3 signs in the bundle format stored as an OCI referrer, which
+      # cosign 2 cannot see ("no signatures found").
+      cosign_bin="$(command -v cosign || true)"
+      if [ "${GITHUB_ACTIONS:-false}" = true ]; then
+        case "$(uname -m)" in
+          x86_64) cosign_arch=amd64; cosign_sha=424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa ;;
+          aarch64) cosign_arch=arm64; cosign_sha=ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2 ;;
+          *) echo "Unsupported cosign architecture" >&2; exit 1 ;;
+        esac
+        cosign_bin="${RUNNER_TEMP:?}/utah-tools/cosign"
+        mkdir -p "${cosign_bin%/*}"
+        curl -fsSL --retry 8 --retry-all-errors --retry-max-time 600 "https://github.com/sigstore/cosign/releases/download/v3.1.4/cosign-linux-${cosign_arch}" -o "$cosign_bin"
+        echo "${cosign_sha}  ${cosign_bin}" | sha256sum --check --strict
+        chmod 0755 "$cosign_bin"
+      fi
+      if [ -z "$cosign_bin" ]; then
+        echo "cosign is required to verify the kernel cache before building" >&2
+        exit 1
+      fi
+      digest="$(skopeo inspect "docker://${cache_ref}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["Digest"])')"
+      cache_ref="${cache_ref%:*}@${digest}"
+      "$cosign_bin" verify "$cache_ref" \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+        --certificate-identity-regexp '^https://github\.com/projectbluefin/utah/\.github/workflows/build\.yml@refs/(heads/testing|pull/[0-9]+/merge)$'
       base_args=(--build-arg BASE_IMAGE="$cache_ref")
     fi
     # Registry layer cache, the same arrangement Bluefin uses.  The package
@@ -274,18 +437,86 @@ build-ghcr base_name stream flavor kernel_pin="":
     else
       echo "Registry layer cache: off (${layer_cache_ref} is not readable from here)"
     fi
+    # Key the package transaction on Hummingbird's repository revision so the
+    # layer cache above cannot pin a rolling repository to an old snapshot
+    # (HUMMINGBIRD_REPO_DAY in the Containerfile). An unreachable repo
+    # would fail the transaction anyway; warn here and let it.
+    # Bash builtins only: the recipe also runs in a sandboxed PATH
+    # (tests/test_kernel_cache_signing.py), where sed and curl may be absent.
+    hb_baseurl=""
+    while IFS= read -r line; do
+      case "$line" in baseurl=*) hb_baseurl="${line#baseurl=}"; break ;; esac
+    done < packages/hummingbird.repo
+    hb_revision=""
+    if command -v curl >/dev/null 2>&1 \
+        && repomd="$(curl -fsSL --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 "${hb_baseurl%/}/repodata/repomd.xml")" \
+        && [[ "$repomd" =~ \<revision\>([^<]+)\</revision\> ]]; then
+      hb_revision="${BASH_REMATCH[1]}"
+    fi
+    if [ -z "$hb_revision" ]; then
+      echo "::warning title=Hummingbird revision unresolved::${hb_baseurl} gave no repomd revision; the package layer may come from cache"
+      hb_revision=unresolved
+    elif [[ "$hb_revision" =~ ^[0-9]{9,}$ ]]; then
+      # The revision is a publish timestamp and moves several times a day.
+      # Keyed on its UTC day, the transaction refreshes once a day and the
+      # builds in between still share the cached layer.
+      hb_revision="$(date -u -d "@${hb_revision}" +%Y-%m-%d)"
+    fi
+    echo "Hummingbird repository day: ${hb_revision}"
+    # Epoch follows commits to build inputs, including shipped device docs;
+    # other documentation-only commits retain the cache key. The layer helper rejects any newer RPM payload
+    # before timestamp rewriting could invalidate its Python caches.
+    source_date_epoch="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct -- Containerfile packages system_files scripts config .gitmodules docs/agent)}"
+    # The created label reuses this epoch: the last build-input commit time, not wall-clock build time.
+    mapfile -t epoch_args < <(scripts/podman-epoch-args.sh "${source_date_epoch}" rewrite)
+    gnome_extension_provenance="$(python3 scripts/verify-gnome-extensions.py --print-provenance)"
+    common_args=()
+    if [ -n "${COMMON_IMAGE_REF:-}" ]; then
+      # A Common override must name the digest it builds from, so the image's
+      # provenance.json records the candidate layer, not the pinned default.
+      if [ -z "${COMMON_IMAGE:-}" ] || [[ ! "${COMMON_IMAGE_SHA:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+        echo "error: COMMON_IMAGE_REF needs COMMON_IMAGE and COMMON_IMAGE_SHA (sha256:<64 hex>) for provenance" >&2
+        exit 1
+      fi
+      common_args+=(
+        --build-arg COMMON_IMAGE="$COMMON_IMAGE"
+        --build-arg COMMON_IMAGE_SHA="$COMMON_IMAGE_SHA"
+        --build-arg COMMON_IMAGE_REF="$COMMON_IMAGE_REF"
+      )
+    fi
     podman build \
+      "${epoch_args[@]}" \
+      --build-arg SOURCE_DATE_EPOCH="${source_date_epoch}" \
+      --build-arg UTAH_REWRITE_TIMESTAMPS=1 \
       "${base_args[@]}" \
+      "${common_args[@]}" \
       "${layer_cache_args[@]}" \
+      --build-arg HUMMINGBIRD_REPO_DAY="$hb_revision" \
       --build-arg IMAGE_NAME="$image_name" \
       --build-arg IMAGE_ID="{{ image }}" \
       --build-arg IMAGE_FLAVOR={{ flavor }} \
       --build-arg IMAGE_VENDOR={{ repo_organization }} \
       --build-arg VERSION="$version" \
+      --build-arg SHA_HEAD="$(git rev-parse HEAD)" \
+      --build-arg IMAGE_CREATED="$(date -u -d "@${source_date_epoch}" +%Y-%m-%dT%H:%M:%SZ)" \
+      --build-arg GNOME_EXTENSION_PROVENANCE="${gnome_extension_provenance}" \
       --build-arg SHA_HEAD_SHORT="$(git rev-parse --short HEAD)" \
       --build-arg ENABLE_SSHD="${ENABLE_SSHD:-0}" \
       --tag "localhost/$image_name:{{ stream }}" \
       --file Containerfile .
+    # The revision label must name the commit that built the image (#1400).
+    built_revision="$(podman inspect "localhost/$image_name:{{ stream }}" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["Config"]["Labels"].get("org.opencontainers.image.revision",""))')"
+    if [ "$built_revision" != "$(git rev-parse HEAD)" ]; then
+      echo "error: image revision label '${built_revision}' != HEAD $(git rev-parse HEAD)" >&2
+      exit 1
+    fi
+
+# Prove a rebuild that changes nothing produces the same image (utah#313).
+# Builds the flavor twice, uncached, with the wall-clock build args held
+# constant, and diffs the ordered layer digests. Two full builds: slow, and
+# deliberately not part of `just check` or the PR matrix.
+check-reproducible flavor="main":
+    bash scripts/check-reproducible-build.sh "{{ flavor }}"
 
 # Compose with an RPM repository already in local containers-storage. This uses
 # the same Containerfile transaction as CI without waiting for publication.
@@ -297,30 +528,42 @@ build-local stream="testing" package_image="localhost/utah-packages:local-merged
       echo "Local package image not found: $package_image" >&2
       exit 1
     }
+    # The kernel cache image is the base here too (see build-ghcr). BASE_IMAGE
+    # overrides it with a local build of Containerfile.kernel, which is trusted
+    # as development input; the published cache is verified like build-ghcr's.
+    base_image="${BASE_IMAGE:-}"
+    if [ -z "$base_image" ]; then
+      command -v cosign >/dev/null 2>&1 || { echo "cosign is required to verify the kernel cache before building (or set BASE_IMAGE)" >&2; exit 1; }
+      base_image="ghcr.io/{{ repo_organization }}/{{ kernel_cache_image }}:$(./scripts/kernel-cache-tag.sh)"
+      digest="$(skopeo inspect "docker://${base_image}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["Digest"])')"
+      base_image="${base_image%:*}@${digest}"
+      cosign verify "$base_image" \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+        --certificate-identity-regexp '^https://github\.com/projectbluefin/utah/\.github/workflows/build\.yml@refs/(heads/testing|pull/[0-9]+/merge)$'
+    fi
     version="local-{{ stream }}-$(git rev-parse --short HEAD)"
+    # Same build-input epoch and guarded export policy as build-ghcr.
+    source_date_epoch="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct -- Containerfile packages system_files scripts config .gitmodules docs/agent)}"
+    mapfile -t epoch_args < <(scripts/podman-epoch-args.sh "${source_date_epoch}" rewrite)
+    gnome_extension_provenance="$(python3 scripts/verify-gnome-extensions.py --print-provenance)"
     podman build \
+      "${epoch_args[@]}" \
+      --build-arg SOURCE_DATE_EPOCH="${source_date_epoch}" \
+      --build-arg UTAH_REWRITE_TIMESTAMPS=1 \
+      --build-arg BASE_IMAGE="$base_image" \
       --build-arg PACKAGE_IMAGE_REF="$package_image" \
       --build-arg IMAGE_NAME="{{ image }}" \
       --build-arg IMAGE_ID="{{ image }}" \
       --build-arg IMAGE_FLAVOR=main \
       --build-arg IMAGE_VENDOR="{{ repo_organization }}" \
       --build-arg VERSION="$version" \
+      --build-arg SHA_HEAD="$(git rev-parse HEAD)" \
+      --build-arg IMAGE_CREATED="$(date -u -d "@${source_date_epoch}" +%Y-%m-%dT%H:%M:%SZ)" \
+      --build-arg GNOME_EXTENSION_PROVENANCE="${gnome_extension_provenance}" \
       --build-arg SHA_HEAD_SHORT="$(git rev-parse --short HEAD)" \
       --build-arg ENABLE_SSHD="${ENABLE_SSHD:-1}" \
       --tag "localhost/{{ image }}:{{ stream }}" \
       --file Containerfile .
-
-# Install Utah from its live ISO onto an encrypted disk in QEMU, boot the
-# result, answer Plymouth's passphrase prompt, and confirm it comes up. Needs a
-# debug ISO -- `just iso testing 1` -- because the install phase drives the
-# installer over SSH.
-luks-test iso_path="output/utah-live.iso" image="ghcr.io/projectbluefin/utah:testing":
-    bash iso/scripts/luks-e2e.sh "{{ iso_path }}" "{{ image }}"
-
-# Boot the disk luks-test installed, with VNC and a browser console, so the
-# verified result can be driven by hand instead of only asserted about.
-try-installed:
-    bash iso/scripts/boot-installed.sh
 
 generate-build-tags base_name stream flavor kernel_pin build_number version event_name event_number:
     @echo "{{ stream }} {{ version }}"
@@ -330,12 +573,29 @@ tag-images image_name default_tag alias_tags:
     set -euo pipefail
     for tag in {{ alias_tags }}; do podman tag "localhost/{{ image_name }}:{{ default_tag }}" "localhost/{{ image_name }}:$tag"; done
 
+# The reusable build runs this under sudo, before the push. The image is in
+# rootful containers-storage, where syft's podman provider cannot reach it (no
+# podman socket on the runner), so scan the mounted image root instead. Hand
+# sbom_out back to the invoking user whatever happens: sign-and-publish later
+# writes its own SBOM there unprivileged, and a root-owned sbom_out made that
+# step fail, which skipped the build-provenance attestation. With no
+# attestation, post-testing-e2e's verify-provenance got a 404 for every flavor
+# and :testing stopped advancing.
 gen-sbom base_name stream flavor syft_cmd:
     #!/usr/bin/env bash
     set -euo pipefail
-    image_name="$(just image_name '{{ base_name }}' '{{ stream }}' '{{ flavor }}')"
+    image_name="$(python3 scripts/flavors.py image '{{ flavor }}')"
+    ref="localhost/$image_name:{{ stream }}"
+    mounted=""
+    finish() {
+        if [[ -n "$mounted" ]]; then podman image unmount "$ref" >/dev/null || true; fi
+        if [[ -n "${SUDO_UID:-}" && -d sbom_out ]]; then chown -R "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" sbom_out; fi
+    }
+    trap finish EXIT
     mkdir -p "sbom_out/$image_name"
-    "{{ syft_cmd }}" "localhost/$image_name:{{ stream }}" -o json >"sbom_out/$image_name/sbom.json"
+    root="$(podman image mount "$ref")"
+    mounted=1
+    "{{ syft_cmd }}" "dir:$root" --source-name "$ref" -o json >"sbom_out/$image_name/sbom.json"
 
 # Install the locally built bootc image to a sparse disk for QEMU. This follows
 # Bluefin's bootc-to-disk path rather than trying to boot an OCI layer directly.
@@ -409,36 +669,33 @@ generate-bootable-image stream="testing":
     sync
     echo "Bootable disk ready: $disk"
 
-# Build a single-architecture UEFI live ISO. This first slice proves the
-# Utah live boot path; installer payload integration is intentionally the next
-# ISO milestone.
-iso stream="testing" debug="0":
+# Install image A to a disposable disk, give it a lived-in home, update to B,
+# reboot, roll back, and check every seeded path after each boot
+# (scripts/upgrade-lifecycle.py; docs/skills/local-testing.md). B may be
+# oci-archive:PATH for a local build.
+upgrade-lifecycle image_a image_b layout="anaconda":
+    sudo python3 scripts/upgrade-lifecycle.py --image-a '{{ image_a }}' --image-b '{{ image_b }}' \
+      --layout '{{ layout }}' --workdir "{{ base_dir }}/upgrade-lifecycle" \
+      --evidence "{{ base_dir }}/upgrade-lifecycle/evidence.json"
+
+# Build the gnome-setup install medium (iso/raw, docs/adr/0001) from a local
+# image: a raw disk that boots live (utah.live) and installs by block copy.
+# Needs root (bootc install, loop devices). Write it to a USB stick with dd, or
+# boot it in a VM next to a blank target disk (docs/skills/local-testing/
+# references/image-installer.md).
+medium stream="testing":
     #!/usr/bin/env bash
     set -euo pipefail
     ref="localhost/{{ image }}:{{ stream }}"
-    podman image exists "$ref" || { echo "Image $ref not found; run just build-ghcr {{ image }} {{ stream }} main" >&2; exit 1; }
+    sudo podman image exists "$ref" || { echo "Image $ref not found in root's storage; build it with sudo just build-ghcr {{ image }} {{ stream }} main" >&2; exit 1; }
     mkdir -p "{{ base_dir }}"
-    bash iso/scripts/build-iso.sh "$ref" "$(realpath "{{ base_dir }}")/utah-live.iso" "Utah Live" "{{ debug }}" "ghcr.io/{{ repo_organization }}/{{ image }}:{{ stream }}"
-
-# Boot the live ISO with QEMU-for-Docker and expose its noVNC console.
-boot-iso:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    iso="$(realpath "{{ base_dir }}/utah-live.iso")"
-    test -f "$iso" || { echo "Missing $iso; run just iso" >&2; exit 1; }
-    port=8006
-    while ss -H -tln "sport = :$port" 2>/dev/null | grep -q .; do port=$((port + 1)); done
-    echo "Utah live ISO console: http://127.0.0.1:$port"
-    podman run --rm --privileged --device /dev/kvm --pull=always \
-      --publish "127.0.0.1:${port}:8006" \
-      --env NETWORK=user \
-      --env CPU_CORES="{{ vm_cpus }}" \
-      --env RAM_SIZE="{{ vm_ram }}" \
-      --env TPM=y \
-      --env BOOT_MODE=uefi \
-      --env ARGUMENTS=-snapshot \
-      --volume "$iso:/boot.iso:ro" \
-      ghcr.io/qemus/qemu:latest
+    sudo podman build --layers=false -t localhost/utah-raw:local \
+      --build-arg SOURCE_IMAGE="$ref" -f iso/raw/Containerfile iso/raw
+    sudo bash iso/raw/build-raw-image.sh localhost/utah-raw:local "$(realpath "{{ base_dir }}")/medium.raw" \
+      "ghcr.io/{{ repo_organization }}/{{ image }}:{{ stream }}"
+    sudo bash iso/raw/bake-flatpaks.sh localhost/utah-raw:local "$(realpath "{{ base_dir }}")/medium.raw"
+    sudo bash iso/raw/shrink-raw-image.sh localhost/utah-raw:local "$(realpath "{{ base_dir }}")/medium.raw"
+    echo "Medium ready: {{ base_dir }}/medium.raw"
 
 # Boot the installed Utah disk through QEMU-for-Docker. Open the printed URL
 # and confirm GDM appears and the GNOME Shell desktop renders. The disk is
@@ -474,11 +731,11 @@ boot-vm:
 secureboot base_name default_tag flavor:
     #!/usr/bin/env bash
     set -euo pipefail
-    image_name="$(just image_name '{{ base_name }}' '{{ default_tag }}' '{{ flavor }}')"
+    image_name="$(python3 scripts/flavors.py image '{{ flavor }}')"
     podman run --rm --entrypoint /bin/sh "localhost/$image_name:{{ default_tag }}" -c 'test -e /usr/lib/modules || test -e /boot'
 
 # Regenerate the status page's package data from the manifests. Run this after
-# changing packages/bluefin.toml or packages/utah.toml; `just check` fails if
+# changing packages/base.toml or packages/utah.toml; `just check` fails if
 # the committed copy is stale.
 site-data:
     python3 scripts/generate-site-data.py

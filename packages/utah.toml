@@ -1,43 +1,37 @@
-# Utah's package overlay on top of the Bluefin package contract.
+# Utah's package overlay on top of its base manifest.
 #
-# packages/bluefin.toml is a byte-for-byte copy of projectbluefin/bluefin's
-# build_files/packages/base.toml and must stay that way -- it is the parity
-# contract, and any drift there is a parity bug.  Everything Utah needs *in
-# addition to* (or *instead of*) that contract lives here.
+# packages/base.toml is Utah's frozen base manifest (copied from
+# projectbluefin/bluefin's base.toml once, edited by hand since). Dakota
+# (projectbluefin/dakota) is the parity target: baselines/GAP.md lists what
+# Dakota ships that Utah lacks. Everything Utah needs *in addition to* (or
+# *instead of*) the base manifest lives here.  Flatpak-first: never add an RPM
+# for an end-user app Utah ships as a Flatpak (see
+# contracts/bluefin-desktop.toml [flatpak]); drop conditions ride inline.
 #
 # Sections:
 #   [gnome]        GNOME 51 desktop contract Hummingbird does not ship
 #   [parity]       what Bluefin gets from Fedora's base image and Hummingbird has
+#   [hardware]     device firmware the bootable base leaves out entirely
 #   [build]        toolchain needed to build the pinned GNOME extensions
-#   [unavailable]  Bluefin contract packages none of Utah's repositories provide
+#   [services]     desktop daemons enabled after the server base (cryptsetup, flatpak, fwupd, ...)
+#   [swap]         base packages a contract package replaces in the same transaction
+#   [unavailable]  parity gaps none of Utah's enabled repositories provide --
+#                  from the base manifest or from a measured image baseline
 #
-# On [multimedia_overrides], which Utah deliberately does not install:
-#
-#   Those twelve entries -- mesa-libGL, mesa-vulkan-drivers, libva,
-#   intel-mediasdk, libheif and friends -- are not extra packages. They are the
-#   same package names Fedora already ships, which Bluefin *replaces* with
-#   negativo17 builds by enabling fedora-multimedia. Utah does not enable that
-#   repository, so it installs Fedora's builds of those names instead. Nothing
-#   is missing from the image; what differs is which build of them it carries,
-#   and the practical consequence is hardware-accelerated codec support.
-#
-#   This is why they are absent from the contract rather than listed under
-#   [unavailable]: [unavailable] means "no source provides this name at all",
-#   which is false of these. Recording them as missing would be wrong, and
-#   recording them as satisfied would hide a real functional difference from
-#   Bluefin.
-#
-#   The factory is already building several of them for Hummingbird --
-#   intel-gmmlib, intel-mediasdk, intel-vpl-gpu-rt, libheif and libva all built
-#   in projectbluefin/hummingbird-github. When that overlay is published and enabled
-#   here, it becomes the source that negativo17 is for Bluefin, and these can
-#   move into the contract as a version assertion rather than a name one.
+# Bluefin's [multimedia_overrides] selects replacement builds from negativo17.
+# Utah does not enable that repository or install that section wholesale.
+# Names in that section are not proof of installation on Hummingbird: the
+# Intel media packages must be requested explicitly in [parity] below (#383).
+# Matching package names does not establish codec parity with Bluefin.
 
 [gnome]
 # Hummingbird supplies the bootable base but not a desktop.  The pinned
 # utah-packages repository supplies the complete GNOME 51 dependency graph.
 packages = [
     "gnome-control-center",
+    # blur-my-shell loads this Mutter 51-linked runtime library at run time.
+    # Keep its -devel RPM out of the image; no Utah build links against it.
+    "gnome-rounded-blur",
     "gnome-session",
     "gnome-settings-daemon",
     "gnome-shell",
@@ -58,10 +52,70 @@ packages = [
     # ships glibc-all-langpacks; matching it is what makes Region & Language
     # a working control rather than a way to break the terminal.
     "glibc-all-langpacks",
+    # Files. Bluefin gets nautilus and localsearch (the indexer behind Files
+    # and Shell search) from its Silverblue base, so no Bluefin manifest names
+    # them and Utah shipped without a file manager (#100). Their dependency
+    # closure (libgexiv2, libportal, libosinfo, osinfo-db, ...) first
+    # published in the factory image of 2026-09-25.
+    "nautilus",
+    "localsearch",
+    # Phones (MTP, iOS) and cameras in Files. libgphoto2 is built without
+    # lockdev (no upstream source exists); only RS-232 serial cameras lose
+    # port locking.
+    "gvfs-mtp",
+    "gvfs-afc",
+    "gvfs-gphoto2",
+    # First-boot account setup, as on Bluefin and Dakota (#261). The
+    # installer's user step stays until an install is verified to boot into
+    # it; tests/test_installer_recipe.py allows dropping it after that.
+    "gnome-initial-setup",
+    # GNOME apps and integration from the factory (#263, #391). Flatpak-first:
+    # gnome-system-monitor is deliberately absent because Mission Center is
+    # the shipped Flatpak (contracts/bluefin-desktop.toml).
+    # Help content: Bluefin's [excluded] removes the yelp viewer itself but its
+    # image keeps the libraries, stylesheets and gnome-user-docs.
+    "yelp-libs",
+    "yelp-xsl",
+    "gnome-user-docs",
+    "gnome-tour",
+    # Settings integration: RDP screen sharing, colour profiles, and the
+    # extensions-site browser connector.
+    "gnome-remote-desktop",
+    "gnome-color-manager",
+    "gnome-browser-connector",
+    # Session data: wallpapers, menu definitions and the app grid layout.
+    "gnome-backgrounds",
+    "gnome-menus",
+    "gnome-app-list",
+    # Public-folder sharing (WebDAV via httpd + mod_dnssd, both from the
+    # factory/Hummingbird) behind Settings > Sharing > File Sharing.
+    "gnome-user-share",
 ]
 
+# Required major versions for the GNOME desktop contract packages above. The
+# supply-chain attestation (scripts/verify-rpm-contract.py) fails a build whose
+# installed GNOME shell/mutter/etc. is a different major release than the one
+# this manifest promises, so a downstream rebuild cannot silently downgrade the
+# desktop. gtk4 and libadwaita are pinned to their own majors; glibc-all-
+# langpacks is glibc-versioned, not a GNOME component, so it is not asserted.
+# nautilus and gnome-initial-setup track the GNOME release and are asserted
+# with the rest of the desktop; localsearch and the gvfs backends version
+# independently of GNOME, so they are not.
+[gnome.versions]
+gnome-control-center = "51"
+gnome-initial-setup = "51"
+gnome-session = "51"
+gnome-settings-daemon = "51"
+gnome-shell = "51"
+gsettings-desktop-schemas = "51"
+mutter = "51"
+nautilus = "51"
+xdg-desktop-portal-gnome = "51"
+gtk4 = "4"
+libadwaita = "1"
+
 [parity]
-# Packages Bluefin's image carries without naming them in bluefin.toml, because
+# Packages Bluefin's image carries without naming them in its base.toml, because
 # Fedora's Silverblue base supplies them, and which Hummingbird's repository
 # has but its server-shaped bootable base leaves out. Measured, not guessed:
 # the image-level parity report (#117, scripts/check-image-parity.py) listed
@@ -73,23 +127,26 @@ packages = [
 # ALSA use-case profiles, the language pack and the core font set.
 #
 # Left out, with the dependency the pinned repositories do not carry:
-#   NetworkManager-wwan        requires ModemManager, whose factory build
-#                              needs libmbim, libqmi and libqrtr-glib that
-#                              nothing provides -- a factory gap
-#   NetworkManager-bluetooth   requires libnm-wwan.so from the wwan plugin,
-#                              so it falls with it
-#   poppler-utils              Hummingbird's poppler requires poppler-data,
-#                              which Hummingbird does not ship
-#   cups, cups-client          need cups-filters (utah-packages#144)
-#   vim-enhanced               needs libgpm.so.2 (vim-minimal is in the base)
-#   default-fonts-core-emoji   needs google-noto-emoji-color-fonts
-#   default-fonts-core-math    needs stix-fonts (both utah-packages#147)
-#   fprintd, fprintd-pam       in no repository (utah-packages#145)
-#   alsa-utils                 in no repository (utah-packages#146)
+#   default-fonts-core-math    the factory now publishes stix-fonts (#382),
+#                              so the dependency half of this gap is closed;
+#                              the font package join itself is a separate
+#                              parity ticket (#263).
 #
-# NetworkManager-wifi is deliberately not here yet: its supplicant and the
-# regulatory database are being built by utah-packages#133, and it joins this
-# list when the factory image that carries them is pinned (#126).
+# Wi-Fi, printing, fingerprint login and PDF tools arrived with the factory
+# image published 2026-09-25 (sha256:9e17ca2c), the first publish since
+# 2026-08-30: it carries wpa_supplicant, wireless-regdb and iw (#262),
+# cups-filters (utah-packages#144), fprintd (utah-packages#145) and
+# poppler-data. NetworkManager-wifi comes from Hummingbird and needs
+# wireless-regdb and wpa_supplicant; firmware is the other half and lives in
+# [hardware] below -- the radio needs both.
+#
+# default-fonts-core-emoji joins the contract here (#290): its dependency
+# google-noto-emoji-color-fonts is provided by utah-packages'
+# google-noto-color-emoji-fonts recipe, imported in utah-packages#199
+# (resolves utah-packages#147) and confirmed present in the pinned package
+# image's repodata. Without it, colour emoji fell back to whatever symbol
+# font matched, which in GNOME 51 mostly meant empty boxes in chats and web
+# content.
 #
 # unzip is also in [build]; it is listed here because configure-services.sh
 # removes the build tooling after the extension build, and Bluefin ships
@@ -97,14 +154,88 @@ packages = [
 packages = [
     # Networking
     "NetworkManager-config-connectivity-fedora",
+    "NetworkManager-wifi",
+    "wpa_supplicant",
+    "wireless-regdb",
+    "iw",
+    # Mobile broadband and Bluetooth networking. ModemManager's libmbim, libqmi
+    # and libqrtr-glib first published in the factory image of 2026-09-26.
+    "ModemManager",
+    "NetworkManager-wwan",
+    "NetworkManager-bluetooth",
     "bind-utils",
     "iptables-nft",
-    # Audio
+    # Audio. alsa-ucm only carries the ALSA use-case profiles; alsa-utils
+    # provides alsactl plus the alsa-restore/alsa-state units that persist the
+    # kernel mixer state across reboots. Without them hardware whose power-on
+    # mixer defaults are muted or mis-routed boots with broken sound -- the
+    # Dakota parity gap this resolves (utah-packages#146, now published).
     "alsa-ucm",
+    "alsa-utils",
+    # Bluetooth printer backend, published by the pinned factory (#390).
+    "bluez-cups",
+    # Boot splash (#461): factory-built, matching Bluefin's set (the metapackage
+    # and theme pull the libs and label/two-step plugins as dependencies). The
+    # splash itself is wired elsewhere: the watermark and serial-console karg
+    # in configure-branding.sh and kargs.d, the initramfs copy checked by
+    # regenerate-initramfs.sh (docs/skills/desktop-contract.md).
+    "plymouth",
+    "plymouth-system-theme",
+    "plymouth-theme-spinner",
+    # Intel VA-API iHD and both Media SDK/oneVPL runtime generations (#383).
+    "intel-gmmlib",
+    "libva-intel-media-driver",
+    "intel-mediasdk",
+    "intel-vpl-gpu-rt",
+    "libvpl",
+    # ostree 2026.7 carries the /boot finalize fix (ostreedev/ostree#3690,
+    # bootc-dev/bootc#2622); Hummingbird still ships 2026.4 (#1853).
+    "ostree",
+    "ostree-libs",
+    # Explicitly install the published FFmpeg runtime closure and assert its
+    # factory identity below (#12). These are still the curated -free builds:
+    # keep OpenH264 until the factory publishes native H.264/HEVC decoders.
+    "ffmpeg-free",
+    "libavcodec-free",
+    "libavdevice-free",
+    "libavfilter-free",
+    "libavformat-free",
+    "libavutil-free",
+    "libswresample-free",
+    "libswscale-free",
+    # Playlist parsing and software H.264 decoding now have their dependency
+    # closures in the pinned factory (#383). Request the real codec explicitly
+    # so a noopenh264 compatibility library cannot satisfy the plugin alone.
+    "totem-pl-parser",
+    "gstreamer1-plugin-openh264",
+    "openh264",
+    # Dakota runtime libraries intentionally skipped (#1264): c-ares is only a
+    # build dependency of packages Utah does not ship, libbluray and libpaper
+    # support is disabled in Utah's gvfs/FFmpeg and Ghostscript builds, and
+    # sonic and xcb-util-cursor have no Utah runtime consumer (Qt's xcb
+    # platform plugin, qt6-qtbase-gui, is not installed).
     # Locale and fonts
     "langpacks-en",
     "langpacks-fonts-en",
+    # Input methods also shipped by Dakota (#1256). Keep the base manifest's
+    # Mozc and Unikey engines: removing them would drop existing language support.
+    # The pinned factory supplies Anthy's dictionary tool (kasumi-unicode),
+    # Typing Booster's emoji data (cldr-emoji-annotation), and its separate
+    # emoji-picker subpackage.
+    # Rime still needs brise; see [unavailable].
+    "anthy-unicode",
+    "ibus-anthy",
+    "fcitx5-gtk",
+    "ibus-hangul",
+    "ibus-libpinyin",
+    "ibus-typing-booster",
+    "emoji-picker",
+    "libhangul",
+    "libpinyin",
+    "m17n-db",
+    "m17n-lib",
     "abattis-cantarell-fonts",
+    "default-fonts-core-emoji",
     "default-fonts-core-sans",
     "default-fonts-core-serif",
     "default-fonts-core-mono",
@@ -112,6 +243,25 @@ packages = [
     "google-noto-serif-vf-fonts",
     "google-noto-sans-symbols-2-fonts",
     "google-noto-sans-math-fonts",
+    # Arabic script: gnome-setup's language list drew a missing-glyph box in
+    # "العربية — مصر" (installer E2E run 45918946265, setup-language.png, all
+    # flavors). Bluefin gets these from Fedora's langpacks, which the
+    # os-minimal base lacks; Hummingbird publishes both.
+    "google-noto-sans-arabic-vf-fonts",
+    "google-noto-naskh-arabic-vf-fonts",
+    # Math-font core set. stix-fonts is published in the pinned factory image
+    # (resolves utah-packages#147). default-fonts-core-math, which Requires
+    # it, stays out until its own parity ticket (#263); this adds the font
+    # itself (#382).
+    "stix-fonts",
+    # Dakota's other two fonts (#1240): GNOME OS ships Noto Serif CJK next to
+    # the Sans CJK the base manifest carries, and Dakota's
+    # bluefin/nerd-fonts-symbols.bst adds Symbols Nerd Font as the icon
+    # fallback for common's fastfetch config. nerd-fonts-symbols ships
+    # 10-nerd-font-symbols.conf in conf.avail and enables it from
+    # /etc/fonts/conf.d itself, as the element does.
+    "google-noto-serif-cjk-vf-fonts",
+    "nerd-fonts-symbols",
     # Shell and tooling Bluefin users reach for
     "bash-completion",
     "man-db",
@@ -122,11 +272,544 @@ packages = [
     "xxd",
     "unzip",
     "zip",
+    # Dakota exposes wget2 under both its own name and the traditional wget.
+    "wget2",
+    "wget2-wget",
     "dbus-tools",
     "keyutils",
     "crypto-policies-scripts",
     "python3-pip",
     "systemd-container",
+    # Virtualization, as on Dakota (#1232): toolbox and the guest agents for
+    # QEMU (with SPICE), VMware and Hyper-V. The guest agents start only on
+    # their hypervisor (udev or ConditionVirtualization).
+    "qemu-guest-agent",
+    "spice-vdagent",
+    "open-vm-tools",
+    "hyperv-daemons",
+    "toolbox",
+    # QEMU/KVM, virtiofsd and libvirt (Dakota's elements/bluefin/libvirt.bst)
+    # from the factory (utah-packages#1021): the kvm daemon set, the default
+    # NAT network `ujust setup-virtualization` binds to the libvirt firewall
+    # zone, and virsh, which it uses to check the daemon. libvirt stays off by
+    # 98-utah-enable-default.preset until that recipe turns the modular virt*d
+    # sockets on.
+    "qemu-kvm",
+    "virtiofsd",
+    "libvirt-daemon-kvm",
+    "libvirt-daemon-config-network",
+    "libvirt-client",
+    # pam_pwquality's dictionary. Fedora's Silverblue base pulls it in;
+    # Hummingbird's cracklib does not require it. Without it libpwquality
+    # fails every candidate with "error loading dictionary", so passwd (via
+    # pam_pwquality in system-auth) refused every new password, GNOME Settings'
+    # password change with it, and Initial Setup rated every password a
+    # failure. Verified on a booted testing-20261001-41873b5.
+    "cracklib-dicts",
+    # Printing (driverless IPP Everywhere; ghostscript and cups-filters first
+    # published in the factory image of 2026-09-26), fingerprint login, PDF tools.
+    "cups",
+    "cups-client",
+    "cups-ipptool",
+    # Full driverless stack (#390): filters and the cups-browsed daemon from
+    # the factory. cups-browsed.service is installed but not enabled, matching
+    # Fedora's preset; hplip/sane stay out until the factory builds them
+    # (utah-packages#308).
+    "cups-browsed",
+    "cups-filters",
+    "ghostscript",
+    "fprintd",
+    "fprintd-pam",
+    "poppler-utils",
+    # Sensors, iPhone tools and the everyday editor Bluefin ships.
+    "lm_sensors",
+    "libimobiledevice-utils",
+    "vim-enhanced",
+    # GPU process monitor. Bluefin's published image shipped it from a build
+    # file outside its base.toml (measured in the retired Bluefin baseline); the
+    # Homebrew formula is deprecated, so the factory build published by
+    # utah-packages#311 is the source. Tracked by #451.
+    "nvtop",
+    # Base-image parity measured from the published Bluefin image rather than
+    # its manifest (baselines/GAP.md, #263). Bluefin inherits all of these from
+    # Silverblue; each resolves today against Hummingbird and the pinned
+    # factory image. Printing (cups), ModemManager, iPhone tools, sensors,
+    # poppler-utils and vim need dependencies the factory has not published
+    # yet (#263); they follow the next factory publish.
+    "pciutils",
+    "pipewire-utils",
+    "pulseaudio-utils",
+    "glycin-thumbnailer",
+    "samba-client",
+    "samba-common-tools",
+    "krb5-workstation",
+    "bzip2",
+    "acl",
+    "attr",
+    "buildah",
+    # Factory-built names the pinned factory image publishes and the
+    # parity audit catalog tracks as built but not yet consumed (#382).
+    # Each resolves against the pinned factory repodata (sha256:0f04cff)
+    # + Hummingbird primary; exact-EVR couplings verified by CI on
+    # build utah run 37066608765. The Intel media runtimes
+    # (intel-gmmlib, libva-intel-media-driver) are requested with
+    # intel-mediasdk and intel-vpl-gpu-rt in the Intel media block above.
+    "desktop-file-utils",
+    "fuse-libs",
+    "gvfs-smb",
+    "ibus-gtk4",
+    "libnma",
+    "libpcap",
+    "linux-atm-libs",
+    "pipewire-config-raop",
+    # The regenerated installed initramfs needs the helpers for Common's
+    # TPM, passkey, and smart-card unlock modules. These are published by the
+    # pinned factory image (utah-packages#364).
+    "tpm2-tools",
+    "pcsc-lite",
+    "pcsc-lite-ccid",
+    "setools-console",
+    # Network filesystems: base-image parity measured from the published
+    # Bluefin image (baselines/GAP.md, #263). Bluefin inherits the full samba
+    # closure from Silverblue; samba resolves today against the pinned
+    # utah-packages repository. samba-winbind and samba-winbind-clients do
+    # not yet resolve: they require libvarlink, which utah-packages does not
+    # currently ship (`nothing provides libvarlink.so.0()(64bit)`). cifs-utils,
+    # nfs-utils, rpcbind, autofs and davfs2 are also not yet in any enabled
+    # repository. All of these stay out until utah-packages builds their
+    # missing dependencies (#263).
+    "samba",
+    # Screen reader stack Bluefin shipped (retired Bluefin baseline: orca 50.2,
+    # speech-dispatcher 0.12.1) and the upstream testsuite asserts. Published
+    # by the pinned factory image (#741, utah-packages#447).
+    "orca",
+    "speech-dispatcher",
+    "speech-dispatcher-espeak-ng",
+    # spd-say, which the @orca "module list" scenario runs; Bluefin ships it.
+    "speech-dispatcher-utils",
+    # Essential base utilities and tools for Bluefin parity (baselines/GAP.md, #263):
+    # dbus-daemon supplies dbus-run-session (needed for headless/preinstall OCI token auth);
+    # python-unversioned-command provides /usr/bin/python; m4, gdbm, uriparser, xmlsec1,
+    # and avahi-tools supply standard command-line tools and libraries.
+    "dbus-daemon",
+    "python-unversioned-command",
+    "m4",
+    "gdbm",
+    "uriparser",
+    "xmlsec1",
+    "avahi-tools",
+    # Slice 2 base system parity additions (baselines/GAP.md, #263):
+    # Security/smartcard daemon: gnupg2-scdaemon.
+    # Diagnostics & system services: dnf5daemon-server, capstone, tcl, unbound-anchor.
+    "gnupg2-scdaemon",
+    "dnf5daemon-server",
+    "capstone",
+    "tcl",
+    "unbound-anchor",
+    # Slice 3 base system parity additions (baselines/GAP.md, #263):
+    # Qt6 base desktop runtime and core Python network libraries.
+    "qt6-qtbase",
+    "python3-charset-normalizer",
+    "python3-idna",
+    # Dakota's git-lfs (#1259; freedesktop-sdk components/git-lfs.bst, pulled
+    # in by projectbluefin/dakota elements/bluefin/deps.bst). Hummingbird
+    # builds it. Its %post runs `git lfs install --system`, which writes the
+    # [filter "lfs"] stanza fdsdk's integration command appends to
+    # /etc/gitconfig; contracts/bluefin-desktop.toml asserts the stanza.
+    "git-lfs",
+    # Factory-published Bluefin tools consumed from the pinned image (#263).
+    # Everything below is built by utah-packages and is asserted in
+    # [factory].parity. Flatpak-first applies: no RPM here duplicates a
+    # shipped app (contracts/bluefin-desktop.toml [flatpak]), and nothing is
+    # in Bluefin's [excluded] list. Each name was resolved against the pinned
+    # image by CI's package availability step.
+    #
+    # Power and thermal policy (#388), as Dakota ships it: power-profiles-daemon
+    # (gnome-build-meta core-deps) backs GNOME's power-profile switch, and
+    # thermald handles thermal limits. Dakota ships neither TuneD/tuned-ppd nor
+    # intel-lpmd. The matching enablements are in 85-utah-desktop.preset and
+    # configure-services.sh.
+    "power-profiles-daemon",
+    "thermald",
+    "powerstat",
+    # Resource allocation for the active user (#1239), as GNOME OS ships it
+    # (gnome-build-meta gnomeos-deps/uresourced.bst): memory/IO/CPU protection
+    # for the foreground session. The factory already builds it.
+    "uresourced",
+    # GNOME OS's firewall zone and fallback DNS, as Dakota ships them, built by
+    # the factory from gnome-build-meta at the commit Dakota's junction tracks
+    # (utah-packages packages/gnome-os-config). configure-services.sh selects
+    # the lax zone; the resolved drop-in applies on its own.
+    "gnome-os-config-firewalld",
+    "gnome-os-config-resolved-fallback-dns",
+    # The rest of Dakota's and GNOME OS's configuration elements, packaged by
+    # the factory (utah-packages packages/dakota-config and gnome-os-config,
+    # docs/skills/config-packages.md) instead of copied into system_files
+    # (#1265). Each subpackage installs one element's files at the element's
+    # paths; the desktop contract asserts the ones Utah relies on.
+    # dakota-config-firstboot-date's ublue-firstboot-date.path waits for
+    # systemd-timesyncd's sync flag, so it records the install date only once
+    # timesyncd replaces chrony (#1228).
+    "dakota-config-composefs-loop-udisks-ignore",
+    "dakota-config-custom-command-menu-dconf",
+    "dakota-config-firstboot-date",
+    "dakota-config-kexec-disable",
+    "dakota-config-network",
+    "dakota-config-ntsync-modules-load",
+    "dakota-config-rpcbind-preset",
+    "dakota-config-sudo-linuxbrew-path",
+    "dakota-config-tailscale-preset",
+    "dakota-config-tailscale-setup",
+    "dakota-config-udev-groups",
+    "dakota-config-user-avatars",
+    "dakota-config-uupd",
+    "dakota-config-wireplumber-pcsp",
+    "gnome-os-config-hidraw-udev",
+    "gnome-os-config-journald-config",
+    "gnome-os-config-modprobe-config",
+    "gnome-os-config-systemd-presets",
+    "gnome-os-config-uinput",
+    "gnome-os-config-wpa-supplicant-config",
+    # Everyday command-line tools (#392). xdg-utils supplies xdg-open, which
+    # nothing else in the image provides. nano-default-editor sets EDITOR.
+    "xdg-utils",
+    "rsync",
+    "nano",
+    "nano-default-editor",
+    "htop",
+    "pv",
+    "fpaste",
+    # GPG/smartcard pin entry, braille display daemon, and Bluefin's default
+    # terminal. Ghostty stays as the TunaOS Flatpak terminal; ptyxis is a
+    # different app, so Flatpak-first does not apply.
+    "pinentry",
+    "pinentry-gnome3",
+    "brltty",
+    "ptyxis",
+    # Key remapping as Dakota ships it (bluefin/kanata.bst, bluefin/ydotool.bst),
+    # in place of input-remapper (#1222). kanata.service stays off until the
+    # user writes /etc/kanata/kanata.kbd and enables it (the package's
+    # 80-kanata.preset); ydotool brings the uinput udev rule and modules-load.
+    "kanata",
+    "ydotool",
+    # The Secret Service as Dakota/GNOME OS ship it (gnome-build-meta
+    # core-deps/oo7-daemon, oo7-pam, oo7-portal), in place of gnome-keyring
+    # (#1227): the daemon, the PAM module gdm 51's stacks already call
+    # (-auth/-password/-session optional pam_oo7.so), the portal
+    # gnome-session's gnome-portals.conf prefers, and the CLI. pam_oo7 and
+    # oo7-daemon obsolete gnome-keyring(-pam) < 51; [excluded] removes them.
+    "oo7-daemon",
+    "pam_oo7",
+    "oo7-portal",
+    "oo7-cli",
+    # kmscon on the VTs, as gnome-build-meta gnomeos-deps/kmscon.bst builds
+    # it (#1237): the pango renderer draws kmscon.conf's Adwaita Mono, which
+    # base.toml's adwaita-fonts-all supplies. Units: 85-utah-desktop.preset;
+    # kmscon.conf and the gdm drop-in: system_files.
+    "kmscon",
+    "kmscon-pango",
+    # sudo-rs as sudo, as Dakota ships it (bluefin/sudo-rs.bst; #1229);
+    # configure-services.sh points sudo at sudo-rs. uutils is not in the
+    # image: it comes from Homebrew (`brew install uutils-coreutils`), and GNU
+    # coreutils stay because bootupd and bootc rely on GNU cp (#1433).
+    # See docs/skills/desktop-contract/references/sudo-rs.md.
+    "sudo-rs",
+    # Network file systems and Windows domain clients (the NFS family follows
+    # in the second-wave block below).
+    "cifs-utils",
+    "cifs-utils-info",
+    "rpcbind",
+    "autofs",
+    "samba-winbind",
+    "samba-winbind-clients",
+    # VPN clients and their NetworkManager plugins (#262, #389). pkcs11-helper
+    # is the library openvpn Requires; stoken-libs is openconnect's token
+    # library, which is what Bluefin ships (the stoken CLI is not in Bluefin).
+    # No unit is enabled: Bluefin's preset leaves all of these off and
+    # NetworkManager starts the plugins on demand.
+    "pkcs11-helper",
+    "openvpn",
+    "NetworkManager-openvpn",
+    "NetworkManager-openvpn-gnome",
+    "openconnect",
+    "NetworkManager-openconnect",
+    "NetworkManager-openconnect-gnome",
+    "vpnc",
+    "vpnc-script",
+    "stoken-libs",
+    # usermode and its libuser dependency, both of which Bluefin ships.
+    "libuser",
+    "usermode",
+    # Scanning and printer drivers (#390). CUPS, cups-filters, ghostscript and
+    # ipp-usb (already pulled by the driverless stack) come from the earlier
+    # printing block. Bluefin's image has no system-config-printer UI; GNOME
+    # Settings is the printer UI. Nothing is enabled here: Fedora's preset has no
+    # line for saned or ipp-usb, and cups-browsed stays off as before.
+    "sane-backends",
+    "sane-backends-libs",
+    "sane-backends-drivers-scanners",
+    "sane-backends-drivers-cameras",
+    "sane-airscan",
+    "libsane-airscan",
+    "ipp-usb",
+    "libieee1284",
+    "gutenprint",
+    "gutenprint-cups",
+    "gutenprint-libs",
+    "foo2zjs",
+    "foomatic-db-filesystem",
+    "c2esp",
+    "dymo-cups-drivers",
+    "printer-driver-brlaser",
+    "ptouch-driver",
+    "splix",
+    "mpage",
+    # Everyday command-line and hardware tools (#263, #392). Fedora's preset
+    # has no enable line for any unit these ship (bolt, dnsmasq, gamemode);
+    # smartd.service is in the preset but smartmontools is not published (see
+    # "Left out" below).
+    "bc",
+    "bolt",
+    "borgbackup",
+    "dnsmasq",
+    "ethtool",
+    "exfatprogs",
+    "f2fs-tools",
+    "gamemode",
+    "hdparm",
+    "lshw",
+    "lsof",
+    "man-pages",
+    "mtr",
+    "nvme-cli",
+    "pinfo",
+    "tcpdump",
+    "tree",
+    "words",
+    # Media: the GStreamer libav decoder and AV1 plugin (#383), the EPUB
+    # thumbnailer a sandboxed Files cannot supply, and the colour-management
+    # and audio libraries Bluefin carries (argyllcms backs gnome-color-manager).
+    "gstreamer1-plugin-libav",
+    "gstreamer1-plugin-dav1d",
+    # The rest of freedesktop-sdk's gstreamer-plugins-rs as Dakota ships it
+    # (components/gstreamer-plugins-rs.bst: rsrtp, gif, hlssink3, spotify);
+    # the factory builds dav1d from the same source now (utah-packages#1153).
+    "gstreamer-plugins-rs",
+    "gnome-epub-thumbnailer",
+    "argyllcms",
+    "lcms",
+    "openal-soft",
+    "soundtouch",
+    # Second publish wave (#263): the providers the first wave was blocked on
+    # (libutempter, libhandy, gssproxy, quota, python3-pillow, python3-cups,
+    # usbutils, net-snmp, libtraceevent/libtracefs, libsrtp, gtksourceview5,
+    # djvulibre, liba52, libmpeg2) are published, so the names they gated resolve.
+    # sysstat ships for on-demand sar/iostat; its collection units are opt-in
+    # and preset-disabled, as in Dakota (elements/bluefin/sysstat.bst; see
+    # 98-utah-enable-default.preset). nfs-client.target is enabled, as on
+    # Dakota; tmpfiles.d/utah-gssproxy.conf gives gssproxy its state
+    # directories (#1269).
+    "tmux",
+    "powertop",
+    "sysstat",
+    "gnome-disk-utility",
+    "nfs-utils",
+    "nfs-common-utils",
+    "nfs-client-utils",
+    "nfsv3-client-utils",
+    "nfsv4-client-utils",
+    "gssproxy",
+    "quota",
+    # Printer and scanner support left from #390. Bluefin ships the
+    # system-config-printer libraries and udev rules (not the UI: GNOME
+    # Settings is the printer UI).
+    "hplip",
+    "hplip-common",
+    "hplip-libs",
+    "libsane-hpaio",
+    "system-config-printer-libs",
+    "system-config-printer-udev",
+    # GStreamer plugin sets Bluefin carries. -good-qt is not requested: see
+    # "Left out".
+    "gstreamer1-plugins-bad-free",
+    "gstreamer1-plugins-bad-free-libs",
+    "gstreamer1-plugins-ugly-free",
+    # Papers integration the sandboxed Flatpak cannot provide: the thumbnailer
+    # and Files property page run in the host's Nautilus. The Papers app itself
+    # stays the org.gnome.Papers Flatpak (Bluefin has no `papers` RPM), and
+    # papers-previewer stays out.
+    "papers-libs",
+    "papers-thumbnailer",
+    "papers-nautilus",
+    # iOS file access as Dakota ships it (#1261; projectbluefin/dakota
+    # elements/bluefin/ifuse.bst, 1.2.1): ifuse mounts an iPhone's media and
+    # app documents over libimobiledevice, which libimobiledevice-utils above
+    # already brings in.
+    "ifuse",
+    # Smart card tools and PKCS#11 module as Dakota ships them (#1257;
+    # freedesktop-sdk-extra components/opensc.bst, 0.27.1). pcscd.socket is
+    # already enabled. GNOME OS keeps the module out of the desktop's own
+    # daemons (gnome-build-meta files/opensc/opensc.module); Utah ships that
+    # file as /etc/pkcs11/modules/opensc.module, which outranks the RPM's copy.
+    "opensc",
+    # GNOME's video and audio thumbnailers, as Dakota ships them (#1262;
+    # gnome-build-meta core/gst-thumbnailers.bst, 1.1.0). They replace
+    # ffmpegthumbnailer, which Dakota doesn't ship: both register for
+    # video/mp4, video/webm, video/x-matroska and most other video types, and
+    # GNOME's thumbnail factory uses one thumbnailer per MIME type.
+    # gst-video-thumbnailer decodes through GStreamer, so H.264 previews go
+    # through openh264dec; ffmpegthumbnailer's ffmpeg-free has no H.264 (#1116).
+    "gst-thumbnailers",
+    # Command-line, device and security tools Dakota ships (#1359), measured
+    # by `just baselines` on 2026-11-20 (baselines/GAP.md). The monitoring
+    # tools are the user-facing CLIs #1263 adopted. pam-u2f installs the
+    # module only; PAM is left unconfigured. pam_pkcs11 waits for the
+    # smart-card PAM decision (#1257). bpftool, newt (whiptail, and the
+    # libnewt NetworkManager-tui needs), lzip and the Dell smbios-utils
+    # arrived with factory pin c288398 (#1360). The iSCSI initiator and iSNS
+    # tools ship as on Dakota, every unit off (85-utah-desktop.preset carries
+    # Dakota's 50-iscsi.preset); umotd is waived for uwelcome.
+    "tealdeer",
+    "nethogs",
+    "tiptop",
+    "trace-cmd",
+    "numactl",
+    "bpftop",
+    "alsa-ucm-utils",
+    "v4l-utils",
+    "rc-tools",
+    "dvb-tools",
+    "gstreamer1-plugins-base-tools",
+    "libcamera-v4l2",
+    "iproute-tc",
+    "util-linux-script",
+    "xz-lzma-compat",
+    "lz4",
+    "sqlite",
+    "bsdtar",
+    "bsdcpio",
+    "bsdcat",
+    "bsdunzip",
+    "xxhash",
+    "fido2-tools",
+    "pam-u2f",
+    "pamu2fcfg",
+    "gnutls-utils",
+    "gnupg2-smime",
+    "gnupg2-utils",
+    "openldap-clients",
+    "integritysetup",
+    "veritysetup",
+    "bindfs",
+    "malcontent-tools",
+    "nfs-python-utils",
+    "bpftool",
+    "newt",
+    "NetworkManager-tui",
+    "lzip",
+    "smbios-utils-bin",
+    "smbios-utils-python",
+    "iscsi-initiator-utils",
+    "isns-utils",
+    "nicstat",
+    # Syncthing, as Dakota ships it (elements/bluefin/syncthing.bst, #1361): a
+    # background daemon, not an app, so it is native. Its syncthing.service
+    # user unit stays off (Hummingbird's user 99-default-disable preset; the
+    # contract's user_disabled) and its two app-grid launchers, which Dakota
+    # does not have, are removed by configure-services.sh. The Sync Folder
+    # toggle runs its own Syncthing container and migrates a native setup.
+    "syncthing",
+    # Sysprof's host side, as Dakota ships it (#1361): sysprof-cli carries
+    # sysprofd and its D-Bus-activated sysprof3.service, which the Flathub
+    # org.gnome.Sysprof app needs for whole-system profiling. The factory's
+    # rebuild only recommends kernel-tools (utah-packages#1242).
+    "sysprof-cli",
+    # EROFS image tools, as Dakota ships them (#1360); the factory builds them
+    # without Intel QPL (utah-packages#1241).
+    "erofs-utils",
+    # DLNA/UPnP media sharing (GNOME Settings > Sharing > Media Sharing), as
+    # Dakota ships it (#1258). The rygel package carries /etc/rygel.conf and
+    # the rygel.service user unit Settings starts; gupnp-av's factory recipe
+    # was added in utah-packages#1147.
+    "rygel",
+    "gupnp-av",
+    "gupnp-dlna",
+    "gst-editing-services",
+    # Utah's shell experience and CLI bundles (`ujust bluefin-cli` and the
+    # bling.sh/bling.fish/ublue-bling shims), in place of Common's ublue-bling;
+    # uwelcome stays the terminal greeting and bluefin-cli works through it
+    # (projectbluefin/common#1719). Built by the factory
+    # (utah-packages#1235).
+    "bluefin-cli",
+    #
+    # Left out (resolved against sha256:d3b5bac2):
+    #   tuned, tuned-ppd            Dakota runs power-profiles-daemon, which is
+    #                               installed above; the two claim the same
+    #                               D-Bus name, so never install both.
+    #   gstreamer1-plugins-good-qt  Qt5 (libQt5Qml, libQt5Quick,
+    #                               libQt5WaylandClient, libQt5X11Extras);
+    #                               Bluefin also ships the -qt6 split, which is
+    #                               not published
+    #   smartmontools, traceroute   not published: both are in the factory run's
+    #                               `failed` list (as is foo2zjs, whose last
+    #                               good build is still in the repository)
+    #   foomatic-db, foomatic-db-ppds
+    #                               published, but Bluefin does not ship them
+    #                               (only foomatic-db-filesystem)
+]
+
+[hardware]
+# Device firmware. Hummingbird's bootable base carries none: Bluefin inherits
+# linux-firmware from its Fedora Silverblue base, so the name never appears in
+# the parity contract this repository copies byte-for-byte, and nothing in the
+# image Requires it -- the transaction resolves without it and every gate
+# passed on an image that had no firmware at all (#97). A driver that wants a
+# blob then gets
+#   iwlwifi 0000:03:00.0: Direct firmware load for iwlwifi-6000g2a-6.ucode
+#   failed with error -2
+# and the radio never attaches. Read from the pinned factory image's own
+# repodata rather than assumed: the blob the report names is in it, so this is
+# a manifest gap and not a factory gap.
+#
+# The four Intel names are not redundant with linux-firmware, and this is the
+# part that is easy to get wrong. linux-firmware is a split package whose only
+# Requires is linux-firmware-whence; its thirteen Recommends cover amd-gpu,
+# atheros, brcmfmac, cirrus-audio, intel-audio, intel-gpu, mt7xxx,
+# nvidia-gpu, nxpwireless, qcom-wwan, realtek and tiwilink. Intel wireless is
+# in neither list. iwlwifi-6000g2a-6.ucode -- the exact blob the X230 report
+# names -- ships in iwlwifi-dvm-firmware, so adding linux-firmware alone would
+# have closed #97 with the radio just as dead. The other device families do
+# arrive through the Recommends, which the install keeps: the image
+# transaction does not set install_weak_deps=False.
+#
+# Firmware lets the driver load its device blob; NetworkManager's Wi-Fi
+# support also needs the userspace stack. [parity] above installs
+# NetworkManager-wifi, wpa_supplicant, wireless-regdb and iw now that the
+# factory dependencies are published. Package coverage is not proof that
+# every wireless device works; validate association on the target hardware.
+packages = [
+    "linux-firmware",
+    "iwlwifi-dvm-firmware",
+    "iwlwifi-mvm-firmware",
+    "iwlwifi-mld-firmware",
+    "iwlegacy-firmware",
+    # Intel sound and camera firmware shipped separately from linux-firmware
+    # (#382). alsa-sof-firmware is the Sound Open Firmware blobs that the
+    # snd-sof-pci driver loads; without it the Intel audio device shows up
+    # but never plays.
+    "alsa-sof-firmware",
+    # Intel camera (ipu6) firmware, distinct from linux-firmware's camera
+    # coverage (#382).
+    "intel-vsc-firmware",
+    # Marvell libertas Wi-Fi firmware. Not in linux-firmware's weak-deps
+    # set; the radio needs the libertas-firmware package explicitly.
+    "libertas-firmware",
+    # Intel/AMD CPU microcode updates, packaged separately from
+    # linux-firmware (#382). microcode_ctl was deliberately absent because
+    # the factory had no recipe; the factory now publishes one. The image's
+    # last package step regenerates the initramfs, which places both this and
+    # linux-firmware's amd-ucode in the early microcode cpio (#564).
+    "microcode_ctl",
 ]
 
 [build]
@@ -152,6 +835,9 @@ packages = [
 # Bluefin's desktop image adds these to the server base before 40-services.sh
 # enables their units. uupd is downloaded separately because it is published
 # as a release binary rather than an RPM in the Hummingbird repositories.
+# Avahi's client libraries do not install the daemon. The explicit avahi
+# request supplies avahi-daemon.service/socket enabled by the desktop policy
+# (#104, #387); switcheroo-control is already in the Bluefin contract.
 #
 # systemd-resolved and flatpak are not in the Bluefin contract because Fedora's
 # base image already carries them. Hummingbird's bootable base does not.
@@ -167,86 +853,108 @@ packages = [
 # -- and an installed system whose disk is encrypted could not manage its own
 # keys. The initramfs already carries the crypt and systemd-cryptsetup dracut
 # modules, so unlocking was never the gap; creating the volume was.
+#
+# systemd-boot-unsigned carries the boot manager binaries bootctl updates from.
+# bootupd stands down on systemd-boot systems by design ("managed with
+# bootctl"), so without this package a systemd-boot Utah -- for example one
+# switched over from Dakota -- can never update its ESP boot manager: bootctl
+# has nothing to install and the binaries freeze at whatever the previous
+# image carried (#363). It is the unsigned build, consistent with the alpha's
+# no-Secure-Boot posture; GRUB and shim stay the Secure Boot story and keep
+# flowing through bootupd.
+#
+# Swap is Dakota's zswap over a disk-backed /var/swap/swapfile (#1224), not
+# zram: the server base ships no swap at all (#384), and Dakota drops GNOME
+# OS's zram default. The swapfile, its init unit, the zswap kargs and sysctls
+# are files under system_files (desktop-contract's Dakota system defaults
+# reference), so no package is needed; zram-generator(-defaults) are gone.
+#
+# systemd-oomd runs enabled, as on Dakota (#1233): GNOME OS enables it through
+# its enable-by-default preset policy and ships no oomd.conf.d or ManagedOOM
+# drop-ins of its own, so Utah enables the daemon and adds no
+# systemd-oomd-defaults either. Pressure-based kills therefore only apply to
+# units that opt in with ManagedOOM*=, exactly as on Dakota.
 packages = [
+    "avahi",
+    # .local hostname resolution over mDNS (#499), as Dakota (freedesktop-sdk
+    # nss-mdns) and Bluefin ship it. avahi-daemon alone browses services but
+    # does not resolve names; configure-services.sh adds the authselect
+    # with-mdns4 feature that puts mdns4_minimal in nsswitch.conf.
+    "nss-mdns",
     "cryptsetup",
     "flatpak",
     "fwupd",
+    "systemd-boot-unsigned",
     "systemd-resolved",
     "tailscale",
 ]
 
+[swap]
+# Base packages a contract package replaces outright: base name = replacement.
+# The replacement conflicts with the base package, so the install transaction
+# removes the base package in the same step (dnf5 do --action=remove), and
+# whatever requires it stays satisfied by the replacement's Provides.
+#
+# Never coreutils-single: bootupd copies GRUB onto the vfat ESP with GNU cp
+# semantics, so bootc install fails without it (#1431, #1433).
+
 [unavailable]
-# Packages Bluefin ships that none of Utah's repositories provide.  Each entry
-# MUST carry a tracking issue: this list is the documented parity debt, not a
-# dumping ground for packages that are merely inconvenient.
+# Parity gaps Utah cannot install from the repositories it enables.  A name
+# lands here when no enabled repository provides it, and also when the
+# factory publishes it but Utah cannot install it: the policy excludes
+# grub2*, and two input-method engines need packages nothing publishes.
 #
-# evolution-ews-core
+# The gaps come in two kinds, and both count as parity debt:
 #
-#   The Exchange Web Services plugin for Evolution (fedora_v43 section of
-#   the Bluefin manifest). Building it requires both the evolution-data-server
-#   stack -- camel, libebook, libecal, libedata-book -- and Evolution itself,
-#   which is where evolution-mail and evolution-shell come from.
-#   utah-packages now builds evolution-data-server (3.61.3), so the EDS half of
-#   that closure is covered. The remaining gap is two recipes the factory does
-#   not have: evolution, and evolution-ews itself. Move this entry out of
-#   [unavailable] into the contract once utah-packages builds both; tracked by
-#   #10.
+#   contract gaps  names in packages/base.toml that neither utah-packages nor
+#                  Hummingbird's repository carries
+#   image gaps     names a measured image ships outside the base manifest.
+#                  Dakota is the parity target: its gaps are recorded in
+#                  baselines/GAP.md and triaged in baselines/triage.toml;
+#                  older entries came from the retired Bluefin image baseline
 #
-# fish
-#   Fedora's fish spec uses %cargo_generate_buildrequires, which requires
-#   every Rust crate as a system RPM (rust-anstyle, rust-clap, ...). Fedora
-#   44 does not ship Rust crate binary packages -- they exist only in
-#   Rawhide -- so the buildroot cannot satisfy them. Building fish needs a
-#   vendored/cargo-fetch rebuild of the spec rather than the system-crate
-#   model.
-#
-# zsh
-#   The HTML docs build target pulls texi2html, which drags Fedora's ruby
-#   (ruby-default-gems) into a buildroot that already carries Hummingbird's
-#   ruby4.0. The two conflict on file paths, so the transaction fails. Needs
-#   either a ruby exclusion in the buildroot or dropping the html subpackage.
+# Each entry MUST carry a tracking issue: this list is the documented parity
+# debt, not a dumping ground for packages that are merely inconvenient.
 #
 # firefox
+#   Neither enabled repository provides the firefox RPM: the factory does
+#   not build it and Hummingbird's server repository does not carry it.
 #   Utah installs org.mozilla.firefox as a Flatpak through the desktop
-#   contract. The RPM browser is deliberately excluded, while mozjs140 is
-#   retained for GNOME Shell. Tracked by #35 and utah-packages#112.
+#   contract, so if the factory ever builds the RPM this entry becomes a
+#   deliberate exclusion rather than a contract addition -- the gate fires
+#   and a human decides. mozjs140 is retained for GNOME Shell regardless.
+#   Tracked by #35 and utah-packages#112.
 #
 # anaconda-live, slitherer
-#   Utah's ISO uses bootc-installer. Both alternative installer packages need
-#   anaconda-webui, which the factory excludes because Cockpit authentication
-#   needs a working GHmac backend in Hummingbird's GLib. Slitherer also lacks
-#   its Qt WebEngine dependency closure. Match the factory's installer policy
+#   Utah installs with gnome-setup (#1569). Both alternative installer
+#   packages need anaconda-webui, which the factory excludes because Cockpit
+#   authentication needs a working GHmac backend in Hummingbird's GLib.
+#   Slitherer also lacks its Qt WebEngine dependency closure. Match the factory's installer policy
 #   until that path is supported; tracked by #83.
 #
-# libgda, libgda-sqlite
-#   Upstream added both as runtime dependencies for the maintained Copyous
-#   extension (bluefin#1210). Neither is in the pinned factory image or in
-#   public-hummingbird-x86_64-rpms -- Hummingbird carries no package whose
-#   name contains gda at all. One factory recipe would cover both, because
-#   libgda-sqlite is a subpackage of the libgda SRPM rather than its own
-#   source. Tracked by #106.
+# grub2-efi-x64-cdboot
+#   The factory supplies it, but it must be the same build as grub2-efi-x64,
+#   and the factory's grub2 is built for EFI/hummingbird. Installing it
+#   replaced the base's Fedora GRUB, the one paired with the base's Fedora
+#   shim, and installed systems could not boot. utah-packages.repo now
+#   excludes grub2*, which makes cdboot unavailable too. Nothing in Utah uses
+#   it (it is Bluefin parity). Returns when utah-packages#238 publishes a grub2
+#   built with efi_vendor=fedora. Tracked by #253.
 #
-# ppp
-#   In neither repository, and nothing in either Provides it. This one costs
-#   more than dial-up: Hummingbird ships NetworkManager-ppp (1.58.0-1.hum1
-#   and 1.58.1-1.hum1) whose metadata carries Requires: ppp, so that plugin
-#   is uninstallable from their own repository and NetworkManager's PPPoE and
-#   PPTP paths cannot be installed at all. The same shape as avahi (#104) and
-#   nautilus (#100): a plugin shipped without the daemon behind it.
-#   Tracked by #107.
+# ibus-rime
+#   The factory builds Dakota's Rime engine, but it requires brise, which
+#   neither enabled repository provides. Move it into [parity] once the
+#   pinned repositories can resolve it.
+#   Tracked by #1256.
 #
-# grub2-efi-x64-cdboot and pipewire-libs-extra are supplied by the pinned
-# September 10 factory candidate and return to the install contract (#35).
+# pipewire-libs-extra is supplied by the pinned September 10 factory candidate
+# and returns to the install contract (#35).
 packages = [
+    "grub2-efi-x64-cdboot",
     "anaconda-live",
-    "evolution-ews-core",
     "firefox",
-    "fish",
-    "libgda",
-    "libgda-sqlite",
-    "ppp",
+    "ibus-rime",
     "slitherer",
-    "zsh",
 ]
 
 # nvidia-container-toolkit was recorded here as a second gap. It is not one, and
@@ -285,3 +993,310 @@ packages = [
 # against one of NVIDIA CUDA images gets the full toolkit with GPU access and
 # nothing in the base image. That is a better answer than 7.68 GB of it baked in,
 # so this stays out unless someone asks for it with that trade-off in view.
+
+# Final-runtime repository allowlist (issue #21). Only these repositories may be
+# enabled when the image runs; Fedora repositories are bootstrap material for the
+# factory buildroot, never a source of installed packages. Each allowed id must
+# also pin its origin in [repositories.baseurls], otherwise the allowlist would
+# certify a name without a source and could be satisfied by anything served
+# under that section id.
+[repositories]
+allowed = ["public-hummingbird-x86_64-rpms", "utah-packages", "nvidia-container-toolkit"]
+
+# The exact origin each allowlisted repository serves. verify-rpm-contract.py
+# fails a build that enables an allowlisted repository with a different baseurl,
+# a metalink/mirrorlist (which DNF merges with any baseurl the section declares),
+# or no baseurl at all -- and rejects proxy=, sslverify=0, or sslcacert= on an
+# allowlisted repository, which reroute or weaken the fetch, or gpgcheck=0 / repo_gpgcheck=0
+# on one that is not approved to drop signature verification in
+# [repositories.security] (#345).
+[repositories.baseurls]
+public-hummingbird-x86_64-rpms = ["https://packages.redhat.com/api/pulp-content/public-hummingbird/x86_64/"]
+utah-packages = ["file:///etc/utah-packages"]
+nvidia-container-toolkit = ["https://nvidia.github.io/libnvidia-container/stable/rpm/$basearch"]
+
+# Which signature/TLS weakening each allowlisted repository is approved to carry.
+# verify-rpm-contract.py rejects proxy=, sslverify=0, sslcacert=, gpgcheck=0,
+# and repo_gpgcheck=0 on any allowlisted repository; a repository named here with
+# an option is the documented, intentional exception for that option ("gpgcheck"
+# also covers its libdnf5 alias pkg_gpgcheck). No allowlisted repository not
+# named here may explicitly disable signature verification (#345). The value
+# names the option approved to be disabled, not its value, so the approval
+# cannot drift to a weaker spelling.
+[repositories.security]
+# utah-packages RPMs are authenticated by the pinned package image and its OCI
+# provenance, not by an RPM GPG key, so both package and metadata signature
+# checks are disabled here; the pin is the signature.
+utah-packages = ["gpgcheck", "repo_gpgcheck"]
+# NVIDIA signs its repomd.xml (repo_gpgcheck=1) but not the package payloads,
+# so only package signature verification (gpgcheck) is disabled here.
+nvidia-container-toolkit = ["gpgcheck"]
+
+# Pinned RPM GPG key URLs per allowlisted repository. verify-rpm-contract.py
+# rejects gpgkey= on an allowlisted repository that is not named here, and
+# forbids gpgkey= entirely in dnf5 repo-override drop-ins (#617). A drop-in
+# cannot tell which keys the underlying .repo shipped, so a gpgkey= in an
+# override is always rejected even when the id is allowlisted.
+# utah-packages is absent: packages/utah-packages.repo declares no gpgkey=,
+# because the OCI pin is the trust anchor. Adding a gpgkey= to utah-packages
+# in any .repo file is rejected.
+[repositories.gpgkeys]
+public-hummingbird-x86_64-rpms = ["file:///etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release-2"]
+nvidia-container-toolkit = ["https://nvidia.github.io/libnvidia-container/gpgkey"]
+
+# GNOME desktop components the utah-packages factory rebuilds with the .bfin
+# release tag, so a Bluefin image is never built against Hummingbird's server
+# packages. Only GNOME desktop components are listed: their factory build is the
+# thing being asserted. gtk4, libadwaita and xdg-desktop-portal are not -- they
+# are not always rebuilt by the factory, and asserting them here would make the
+# general .hum-or-.bfin check on them fail on a legitimate Hummingbird build.
+#
+# This is not the same set as the factory-exclusive one in
+# scripts/install-packages.py, which compares every [gnome] and [hardware]
+# package against what the mounted utah-packages repository offers *right now*
+# to catch a stale layer-cached transaction (#371). That is an availability and
+# version-skew question about the repository; this section is the narrower
+# identity question about the installed release, so a package can be checked for
+# skew without its release tag being contractually pinned to the factory.
+#
+# `parity` names the [parity] packages the factory itself supplies. The factory
+# publishes as `.hum<N>.bfin`, which outranks Hummingbird's own `.hum<N>`, so a
+# copy of one of these without `.bfin` means the transaction silently resolved
+# somewhere else (issue #21). Add a name here only once the factory publishes
+# it: each of these has a recipe in utah-packages and is recorded above in the
+# [parity] header as shipped by the factory image.
+[factory]
+packages = [
+    "gnome-shell",
+    "mutter",
+    "gnome-rounded-blur",
+    "gnome-session",
+    "gnome-settings-daemon",
+    "gnome-control-center",
+    "gsettings-desktop-schemas",
+    # GNOME apps and Help stack consumed from the pinned factory (#263, #391).
+    # Fail the image build if a base package silently replaces one of them.
+    "gnome-app-list",
+    "gnome-backgrounds",
+    "gnome-browser-connector",
+    "gnome-color-manager",
+    "gnome-menus",
+    "gnome-remote-desktop",
+    "gnome-tour",
+    "gnome-user-docs",
+    "gnome-user-share",
+    "yelp-libs",
+    "yelp-xsl",
+]
+parity = [
+    "wpa_supplicant",
+    "wireless-regdb",
+    "iw",
+    "alsa-utils",
+    "fprintd",
+    "fprintd-pam",
+    # Media packages already consumed from the pinned factory (#12, #383).
+    # Fail the image build if a base package silently replaces one of them.
+    "intel-gmmlib",
+    "libva-intel-media-driver",
+    "intel-mediasdk",
+    "intel-vpl-gpu-rt",
+    # ostree 2026.7 from the factory, so staged updates survive shutdown (#1853).
+    "ostree",
+    "ostree-libs",
+    # The command and all seven FFmpeg libraries must remain factory builds.
+    "ffmpeg-free",
+    "libavcodec-free",
+    "libavdevice-free",
+    "libavfilter-free",
+    "libavformat-free",
+    "libavutil-free",
+    "libswresample-free",
+    "libswscale-free",
+    "gst-thumbnailers",
+    "totem-pl-parser",
+    "gstreamer1-plugin-openh264",
+    "openh264",
+    "ibus-typing-booster",
+    "emoji-picker",
+    # Bluefin tools consumed from the pinned factory (#263, #388, #392).
+    "power-profiles-daemon",
+    "thermald",
+    "powerstat",
+    "uresourced",
+    "gnome-os-config-firewalld",
+    "gnome-os-config-resolved-fallback-dns",
+    "dakota-config-composefs-loop-udisks-ignore",
+    "dakota-config-custom-command-menu-dconf",
+    "dakota-config-firstboot-date",
+    "dakota-config-kexec-disable",
+    "dakota-config-network",
+    "dakota-config-ntsync-modules-load",
+    "dakota-config-rpcbind-preset",
+    "dakota-config-sudo-linuxbrew-path",
+    "dakota-config-tailscale-preset",
+    "dakota-config-tailscale-setup",
+    "dakota-config-udev-groups",
+    "dakota-config-user-avatars",
+    "dakota-config-uupd",
+    "dakota-config-wireplumber-pcsp",
+    "gnome-os-config-hidraw-udev",
+    "gnome-os-config-journald-config",
+    "gnome-os-config-modprobe-config",
+    "gnome-os-config-systemd-presets",
+    "gnome-os-config-uinput",
+    "gnome-os-config-wpa-supplicant-config",
+    "xdg-utils",
+    "rsync",
+    "nano",
+    "nano-default-editor",
+    "htop",
+    "pv",
+    "fpaste",
+    "pinentry",
+    "pinentry-gnome3",
+    "brltty",
+    "ptyxis",
+    "kanata",
+    "ydotool",
+    "oo7-daemon",
+    "pam_oo7",
+    "oo7-portal",
+    "oo7-cli",
+    "kmscon",
+    "kmscon-pango",
+    "sudo-rs",
+    "cifs-utils",
+    "rpcbind",
+    "autofs",
+    "samba-winbind",
+    "samba-winbind-clients",
+    # Second wave from the 2026-10-24 factory publish (#262, #263, #388-#392).
+    "cifs-utils-info",
+    "pkcs11-helper",
+    "openvpn",
+    "NetworkManager-openvpn",
+    "NetworkManager-openvpn-gnome",
+    "openconnect",
+    "NetworkManager-openconnect",
+    "NetworkManager-openconnect-gnome",
+    "vpnc",
+    "vpnc-script",
+    "stoken-libs",
+    "libuser",
+    "usermode",
+    "sane-backends",
+    "sane-backends-libs",
+    "sane-backends-drivers-scanners",
+    "sane-backends-drivers-cameras",
+    "sane-airscan",
+    "libsane-airscan",
+    "ipp-usb",
+    "libieee1284",
+    "gutenprint",
+    "gutenprint-cups",
+    "gutenprint-libs",
+    "foo2zjs",
+    "foomatic-db-filesystem",
+    "c2esp",
+    "dymo-cups-drivers",
+    "printer-driver-brlaser",
+    "ptouch-driver",
+    "splix",
+    "mpage",
+    "bc",
+    "bolt",
+    "borgbackup",
+    "dnsmasq",
+    "ethtool",
+    "exfatprogs",
+    "f2fs-tools",
+    "gamemode",
+    "hdparm",
+    "lshw",
+    "lsof",
+    "man-pages",
+    "mtr",
+    "nvme-cli",
+    "pinfo",
+    "tcpdump",
+    "tree",
+    "words",
+    "gstreamer1-plugin-libav",
+    "gstreamer1-plugin-dav1d",
+    "gstreamer-plugins-rs",
+    "gnome-epub-thumbnailer",
+    "argyllcms",
+    "lcms",
+    "openal-soft",
+    "soundtouch",
+    # Second publish wave (#263).
+    "tmux",
+    "powertop",
+    "sysstat",
+    "gnome-disk-utility",
+    "nfs-utils",
+    "nfs-common-utils",
+    "nfs-client-utils",
+    "nfsv3-client-utils",
+    "nfsv4-client-utils",
+    "gssproxy",
+    "quota",
+    "hplip",
+    "hplip-common",
+    "hplip-libs",
+    "libsane-hpaio",
+    "system-config-printer-libs",
+    "system-config-printer-udev",
+    "gstreamer1-plugins-bad-free",
+    "gstreamer1-plugins-bad-free-libs",
+    "gstreamer1-plugins-ugly-free",
+    "papers-libs",
+    "papers-thumbnailer",
+    "papers-nautilus",
+    "ifuse",
+    "opensc",
+    # Dakota image-scan tools (#1359).
+    "tealdeer",
+    "nethogs",
+    "tiptop",
+    "trace-cmd",
+    "bpftop",
+    "alsa-ucm-utils",
+    "v4l-utils",
+    "rc-tools",
+    "dvb-tools",
+    "gstreamer1-plugins-base-tools",
+    "libcamera-v4l2",
+    "pam-u2f",
+    "pamu2fcfg",
+    "bindfs",
+    "malcontent-tools",
+    "nfs-python-utils",
+    "bpftool",
+    "newt",
+    "lzip",
+    "smbios-utils-bin",
+    "smbios-utils-python",
+    "iscsi-initiator-utils",
+    "isns-utils",
+    "nicstat",
+    "syncthing",
+    "virtiofsd",
+    "sysprof-cli",
+    "erofs-utils",
+    "google-noto-serif-cjk-vf-fonts",
+    "nerd-fonts-symbols",
+    # DLNA/UPnP media sharing (#1258).
+    "rygel",
+    "gupnp-av",
+    "gupnp-dlna",
+    "gst-editing-services",
+    # Utah's terminal experience (utah-packages#1235).
+    "bluefin-cli",
+    # QEMU/KVM and libvirt (#1232, utah-packages#1021).
+    "qemu-kvm",
+    "libvirt-daemon-kvm",
+    "libvirt-daemon-config-network",
+    "libvirt-client",
+]

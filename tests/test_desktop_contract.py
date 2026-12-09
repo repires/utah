@@ -5,10 +5,17 @@ gate the build -- the first from `just check` (--check) and from the
 Containerfile against a composed image, the second from the GNOME extension
 contract -- but neither had any unit coverage, so a gate that silently stopped
 rejecting anything would still report success.
+
+This module holds the shared helpers (`ROOT`, `load`, `contract`) and the
+contract validation and CLI-mode tests. The rest of the suite lives beside it:
+test_desktop_contract_services.py (service presets),
+test_desktop_contract_service_edits.py (fwupd drop-in, Dakota's Common edits),
+test_desktop_contract_shell.py (GNOME extensions and logos) and
+test_desktop_contract_verify.py (in-image verify mode).
 """
 
 import importlib.util
-import json
+import tomllib
 import tempfile
 import unittest
 from pathlib import Path
@@ -58,6 +65,14 @@ class ValidateContractTests(unittest.TestCase):
 
         data = tomllib.loads((ROOT / "contracts/bluefin-desktop.toml").read_text())
         self.assertEqual(desktop.validate_contract(data), [])
+
+    def test_shipped_contract_keeps_kanata_opt_in_without_input_remapper(self):
+        import tomllib
+
+        data = tomllib.loads((ROOT / "contracts/bluefin-desktop.toml").read_text())
+        services = data.get("services", {})
+        self.assertIn("kanata.service", services.get("disabled", []))
+        self.assertNotIn("input-remapper.service", services.get("enabled", []))
 
     def test_every_missing_section_is_named(self):
         errors = desktop.validate_contract({})
@@ -133,6 +148,52 @@ class VerifyValuesTests(unittest.TestCase):
         self.assertEqual(desktop.verify_values("x", {"n": 51}, {}, {"n": r"\d+"}), [])
 
 
+class BaseOsReleaseIdentityTests(unittest.TestCase):
+    """Issue #377: keep ID, VERSION_ID and CPE_NAME on the Hummingbird base so
+    CVE scanners still recognise the image as Fedora-based. The script stops
+    rewriting those fields; the contract must assert the base values instead of
+    the utah-branded ones."""
+
+    def shipped_os_release(self):
+        import tomllib
+
+        data = tomllib.loads((ROOT / "contracts/bluefin-desktop.toml").read_text())
+        return data["branding"]["os_release"], data["branding"]["os_release_patterns"]
+
+    def test_exact_id_assertion_is_the_base_hummingbird(self):
+        exact, _ = self.shipped_os_release()
+        # The base ships ID=hummingbird; the contract must assert that, not utah.
+        self.assertEqual(
+            desktop.verify_values("os-release", {"ID": "hummingbird"}, {"ID": exact["ID"]}, {}),
+            [],
+        )
+        self.assertEqual(
+            len(desktop.verify_values("os-release", {"ID": "utah"}, {"ID": exact["ID"]}, {})),
+            1,
+        )
+
+    def test_cpe_pattern_accepts_base_cpe_and_rejects_utah_cpe(self):
+        _, patterns = self.shipped_os_release()
+        cpe_pattern = {"CPE_NAME": patterns["CPE_NAME"]}
+        # A real Hummingbird CPE passes; the utah-branded CPE no longer matches.
+        self.assertEqual(
+            desktop.verify_values("os-release", {"CPE_NAME": "cpe:/a:redhat:hummingbird:1"}, {}, cpe_pattern),
+            [],
+        )
+        self.assertEqual(
+            len(
+                desktop.verify_values(
+                    "os-release", {"CPE_NAME": "cpe:/o:universal-blue:utah"}, {}, cpe_pattern
+                )
+            ),
+            1,
+        )
+
+    def test_contract_no_longer_pins_the_utah_cpe_as_exact(self):
+        exact, _ = self.shipped_os_release()
+        self.assertNotIn("CPE_NAME", exact)
+
+
 class ParseBrewfileTests(unittest.TestCase):
     def parse(self, text):
         with tempfile.TemporaryDirectory() as tmp:
@@ -172,6 +233,44 @@ class UnitEnabledTests(unittest.TestCase):
         self.assertFalse(self.run_with(1, "enabled\n"))
 
 
+class UnitDisabledTests(unittest.TestCase):
+    """`unit_disabled` backs the contract's `disabled` list: a unit that is off
+    and cannot be turned on passes, anything enabled fails the build."""
+
+    def run_with(self, returncode, stdout):
+        result = type("R", (), {"returncode": returncode, "stdout": stdout})()
+        with patch.object(desktop, "unit_masked", return_value=False), patch.object(
+            desktop.subprocess, "run", return_value=result
+        ) as runner:
+            disabled = desktop.unit_disabled("ipp-usb.service")
+        self.assertEqual(runner.call_args[0][0], ["systemctl", "is-enabled", "ipp-usb.service"])
+        return disabled
+
+    def test_disabled_static_and_not_found_count_as_off(self):
+        self.assertTrue(self.run_with(1, "disabled\n"))
+        # ipp-usb.service has no [Install] section, so is-enabled reports static.
+        self.assertTrue(self.run_with(0, "static\n"))
+        self.assertTrue(self.run_with(1, "not-found\n"))
+
+    def test_enabled_states_fail(self):
+        for state in ("enabled", "enabled-runtime", "indirect", "alias", "generated"):
+            with self.subTest(state=state):
+                self.assertFalse(self.run_with(0, f"{state}\n"))
+
+    def test_a_masked_unit_counts_as_off_without_asking_systemctl(self):
+        with patch.object(desktop, "unit_masked", return_value=True), patch.object(
+            desktop.subprocess, "run"
+        ) as runner:
+            self.assertTrue(desktop.unit_disabled("dnsmasq.service"))
+        runner.assert_not_called()
+
+    def test_missing_systemctl_fails_closed(self):
+        with patch.object(desktop, "unit_masked", return_value=False), patch.object(
+            desktop.subprocess, "run", side_effect=FileNotFoundError
+        ):
+            self.assertFalse(desktop.unit_disabled("dnsmasq.service"))
+
+
 class CheckModeTests(unittest.TestCase):
     def run_check(self, text):
         with tempfile.TemporaryDirectory() as tmp:
@@ -203,159 +302,180 @@ class CheckModeTests(unittest.TestCase):
         unit.assert_not_called()
 
 
-class GnomeExtensionTests(unittest.TestCase):
-    def shipped_tree(self, tmp, versions="51", uuids=None):
-        base = Path(tmp) / "usr/share/gnome-shell/extensions"
-        for uuid in uuids if uuids is not None else extensions.SOURCE_EXTENSIONS:
-            path = base / uuid / "metadata.json"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"shell-version": [versions]}))
-        return Path(tmp)
+class FlatpaksModeTests(unittest.TestCase):
+    """`--flatpaks BREWFILE` is the single entry point for the Brewfile flatpak
+    set (see #510/#511). Print the ordered app IDs and exit 0; reject a
+    contract argument in --flatpaks mode and require a contract when neither
+    mode is selected.
+    """
 
-    def run_main(self, root):
-        with patch.object(extensions.sys, "argv", ["verify", "--root", str(root)]):
-            return extensions.main()
-
-    def test_complete_tree_declaring_gnome_51_passes(self):
+    def run_flatpaks(self, brewfile_text):
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(self.run_main(self.shipped_tree(tmp)), 0)
+            path = Path(tmp) / "Brewfile"
+            path.write_text(brewfile_text)
+            with patch.object(
+                desktop.sys, "argv", ["verify", "--flatpaks", str(path)]
+            ), patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
+                rc = desktop.main()
+                return rc, out.getvalue()
 
-    def test_missing_extension_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            uuids = list(extensions.SOURCE_EXTENSIONS)[1:]
-            self.assertEqual(self.run_main(self.shipped_tree(tmp, uuids=uuids)), 1)
-
-    def test_extension_without_gnome_51_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(self.run_main(self.shipped_tree(tmp, versions="50")), 1)
-
-    def test_invalid_metadata_fails_instead_of_raising(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = self.shipped_tree(tmp)
-            uuid = next(iter(extensions.SOURCE_EXTENSIONS))
-            (root / f"usr/share/gnome-shell/extensions/{uuid}/metadata.json").write_text("{")
-            self.assertEqual(self.run_main(root), 1)
-
-    def test_shell_versions_rejects_metadata_without_the_key(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "metadata.json"
-            path.write_text(json.dumps({"name": "x"}))
-            with self.assertRaises(ValueError):
-                extensions.shell_versions(path)
-
-    def test_shell_versions_substitutes_the_gsconnect_version_placeholder(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "metadata.json.in"
-            path.write_text('{"version": @PACKAGE_VERSION@, "shell-version": ["51"]}')
-            self.assertEqual(extensions.shell_versions(path), ["51"])
-
-    def test_source_mode_matches_the_checked_in_submodule_paths(self):
-        for uuid, relative in extensions.SOURCE_EXTENSIONS.items():
-            self.assertTrue(
-                relative == uuid + "/metadata.json" or relative.endswith("metadata.json")
-                or relative.endswith("metadata.json.in"),
-                f"{uuid} source path does not point at extension metadata: {relative}",
-            )
-
-
-class ServiceMaskParityTests(unittest.TestCase):
-    def test_bootc_fetch_apply_updates_masked_and_disabled(self):
-        preset = (ROOT / "system_files/shared/usr/lib/systemd/system-preset/85-utah-desktop.preset").read_text()
-        self.assertIn("disable bootc-fetch-apply-updates.timer", preset)
-        self.assertIn("disable bootc-fetch-apply-updates.service", preset)
-
-        config_services = (ROOT / "scripts/configure-services.sh").read_text()
-        self.assertIn("systemctl mask bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service", config_services)
-        self.assertIn("ln -sf /dev/null /usr/lib/systemd/system/bootc-fetch-apply-updates.timer", config_services)
-        self.assertIn("ln -sf /dev/null /usr/lib/systemd/system/bootc-fetch-apply-updates.service", config_services)
-        self.assertIn("bootc-fetch-apply-updates", config_services)
-
-    def test_cross_vendor_merge_and_switch_mask_documented(self):
-        readme = (ROOT / "README.md").read_text()
-        desktop_skill = (ROOT / "docs/skills/desktop-contract.md").read_text()
-        testing_skill = (ROOT / "docs/skills/local-testing.md").read_text()
-
-        self.assertIn("bootc-fetch-apply-updates", readme)
-        self.assertIn("3-way", readme)
-        self.assertIn("rollback", readme)
-        self.assertIn("systemctl is-enabled bootc-fetch-apply-updates.timer", readme)
-
-        self.assertIn("bootc-fetch-apply-updates.timer", desktop_skill)
-        self.assertIn("bootc-fetch-apply-updates.service", desktop_skill)
-        self.assertIn("uupd.timer", desktop_skill)
-
-        self.assertIn("bootc-fetch-apply-updates.timer", testing_skill)
-        self.assertIn("uupd.timer", testing_skill)
-        self.assertIn("rollback", testing_skill)
-
-    def test_desktop_contract_declares_masked_services(self):
-        import tomllib
-        contract = tomllib.loads((ROOT / "contracts/bluefin-desktop.toml").read_text())
-        masked = contract.get("services", {}).get("masked", [])
-        self.assertIn("bootc-fetch-apply-updates.timer", masked)
-        self.assertIn("bootc-fetch-apply-updates.service", masked)
-
-    def test_unit_masked_helper_verifies_dev_null_symlink(self):
-        import tempfile
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "verify_desktop_contract", ROOT / "scripts/verify-desktop-contract.py"
+    def test_prints_ordered_app_ids(self):
+        rc, out = self.run_flatpaks(
+            '# comment\nbrew "gh"\nflatpak "org.gnome.Calculator"\n'
+            'flatpak "org.mozilla.firefox"\n'
         )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            lib_dir = root / "usr/lib/systemd/system"
-            lib_dir.mkdir(parents=True)
-            unit_symlink = lib_dir / "bootc-fetch-apply-updates.timer"
-            unit_symlink.symlink_to("/dev/null")
-
-            self.assertTrue(module.unit_masked("bootc-fetch-apply-updates.timer", root=root))
-            self.assertFalse(module.unit_masked("bootc-fetch-apply-updates.service", root=root))
-
-    def test_unit_masked_helper_systemctl_fallback(self):
-        import importlib.util
-        from unittest.mock import patch
-        import subprocess
-        spec = importlib.util.spec_from_file_location(
-            "verify_desktop_contract", ROOT / "scripts/verify-desktop-contract.py"
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            out.splitlines(), ["org.gnome.Calculator", "org.mozilla.firefox"]
         )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
 
-        # systemctl is-enabled returns exit code 1 with stdout "masked\n" when a unit is masked
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = subprocess.CompletedProcess(
-                args=["systemctl", "is-enabled", "masked-sample.service"],
-                returncode=1,
-                stdout="masked\n",
-                stderr="",
-            )
-            # When root is "/", fallback to systemctl queries host and returns True
-            self.assertTrue(module.unit_masked("masked-sample.service", root=Path("/")))
-            mock_run.assert_called_once_with(
-                ["systemctl", "is-enabled", "masked-sample.service"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+    def test_rejects_a_contract_argument(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brewfile = Path(tmp) / "Brewfile"
+            brewfile.write_text('flatpak "org.gnome.Calculator"\n')
+            with patch.object(
+                desktop.sys,
+                "argv",
+                ["verify", "--flatpaks", str(brewfile), str(ROOT / "contracts/bluefin-desktop.toml")],
+            ):
+                with self.assertRaises(SystemExit) as cm:
+                    desktop.main()
+                self.assertEqual(cm.exception.code, 2)
 
-        # When unit is not masked (e.g. "disabled" with exit code 1)
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = subprocess.CompletedProcess(
-                args=["systemctl", "is-enabled", "disabled-sample.service"],
-                returncode=1,
-                stdout="disabled\n",
-                stderr="",
-            )
-            self.assertFalse(module.unit_masked("disabled-sample.service", root=Path("/")))
+    def test_requires_a_contract_when_neither_mode_is_given(self):
+        with patch.object(desktop.sys, "argv", ["verify"]):
+            with self.assertRaises(SystemExit) as cm:
+                desktop.main()
+            self.assertEqual(cm.exception.code, 2)
 
-        # When root is not "/", fallback to systemctl is skipped to prevent host pollution
-        with patch("subprocess.run") as mock_run:
-            self.assertFalse(module.unit_masked("masked-sample.service", root=Path("/tmp/other-root")))
-            mock_run.assert_not_called()
 
+class ServicesModeTests(unittest.TestCase):
+    """`--services LIST CONTRACT` prints one [services] list, one unit per line.
+
+    iso/scripts/e2e-services.sh reads the installed contract this way to check
+    every listed unit on the booted system (#19). It must not run the image
+    checks.
+    """
+
+    def run_services(self, kind):
+        contract = ROOT / "contracts/bluefin-desktop.toml"
+        with patch.object(desktop.sys, "argv", ["verify", "--services", kind, str(contract)]), \
+                patch.object(desktop, "unit_enabled") as unit, \
+                patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
+            rc = desktop.main()
+        unit.assert_not_called()
+        return rc, out.getvalue().splitlines()
+
+    def test_prints_each_list_from_the_contract(self):
+        services = tomllib.loads((ROOT / "contracts/bluefin-desktop.toml").read_text())["services"]
+        for kind in ("enabled", "user_enabled", "disabled"):
+            rc, units = self.run_services(kind)
+            self.assertEqual(rc, 0)
+            self.assertEqual(units, services[kind])
+            self.assertTrue(units, kind)
+
+    def test_rejects_other_lists(self):
+        with patch.object(desktop.sys, "argv", ["verify", "--services", "masked", "x.toml"]), \
+                patch.object(desktop.sys, "stderr"):
+            with self.assertRaises(SystemExit) as cm:
+                desktop.main()
+        self.assertEqual(cm.exception.code, 2)
+
+
+class CompareFlatpaksModeTests(unittest.TestCase):
+    """`--compare-flatpaks BREWFILE CONTRACT` runs the same strict equality check
+    as the in-image verifier against Common's Brewfile plus Utah's appends so
+    preflight (`just check-repos`) catches Common app-list changes before any
+    flavor build starts (#1921).
+    """
+
+    def shipped_common_apps(self):
+        apps = tomllib.loads((ROOT / "contracts/bluefin-desktop.toml").read_text())["flatpak"]["apps"]
+        return [app for app in apps if app not in desktop.UTAH_FLATPAK_APPENDS]
+
+    def run_compare(self, brewfile_text, contract_path=None):
+        contract_path = contract_path or (ROOT / "contracts/bluefin-desktop.toml")
+        with tempfile.TemporaryDirectory() as tmp:
+            brewfile = Path(tmp) / "system-flatpaks.Brewfile"
+            brewfile.write_text(brewfile_text)
+            with patch.object(
+                desktop.sys, "argv", ["verify", "--compare-flatpaks", str(brewfile), str(contract_path)]
+            ), patch.object(desktop, "read_os_release") as reader, patch.object(
+                desktop, "unit_enabled"
+            ) as unit, patch("sys.stdout", new_callable=__import__("io").StringIO) as out, patch(
+                "sys.stderr", new_callable=__import__("io").StringIO
+            ) as err:
+                rc = desktop.main()
+            reader.assert_not_called()
+            unit.assert_not_called()
+            return rc, out.getvalue(), err.getvalue()
+
+    def test_matching_common_brewfile_with_utah_appends_passes(self):
+        brewfile = "".join(f'flatpak "{app}"\n' for app in self.shipped_common_apps())
+        rc, out, err = self.run_compare(brewfile)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Flatpak contract matches", out)
+        self.assertEqual(err, "")
+
+    def test_brewfile_missing_one_app_fails_naming_missing(self):
+        common_apps = self.shipped_common_apps()
+        dropped = common_apps[-1]
+        brewfile = "".join(f'flatpak "{app}"\n' for app in common_apps[:-1])
+        rc, _, err = self.run_compare(brewfile)
+        self.assertEqual(rc, 1)
+        self.assertIn("ERROR: Flatpak Brewfile differs from the contract", err)
+        self.assertIn(f"missing: {dropped}; extra: none", err)
+
+    def test_brewfile_with_one_extra_app_fails_naming_extra(self):
+        common_apps = self.shipped_common_apps()
+        extra = "org.gnome.SimpleScan"
+        brewfile = "".join(f'flatpak "{app}"\n' for app in common_apps + [extra])
+        rc, _, err = self.run_compare(brewfile)
+        self.assertEqual(rc, 1)
+        self.assertIn("ERROR: Flatpak Brewfile differs from the contract", err)
+        self.assertIn(f"missing: none; extra: {extra}", err)
+
+    def test_reordered_brewfile_fails(self):
+        common_apps = self.shipped_common_apps()
+        reordered = [common_apps[1], common_apps[0], *common_apps[2:]]
+        brewfile = "".join(f'flatpak "{app}"\n' for app in reordered)
+        rc, _, err = self.run_compare(brewfile)
+        self.assertEqual(rc, 1)
+        self.assertIn("missing: none; extra: none", err)
+
+    def test_common_brewfile_already_containing_utah_append_is_not_duplicated(self):
+        apps = tomllib.loads((ROOT / "contracts/bluefin-desktop.toml").read_text())["flatpak"]["apps"]
+        brewfile = "".join(f'flatpak "{app}"\n' for app in apps)
+        rc, _, err = self.run_compare(brewfile)
+        self.assertEqual(rc, 0, err)
+
+    def test_missing_brewfile_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "absent.Brewfile"
+            with patch.object(
+                desktop.sys,
+                "argv",
+                ["verify", "--compare-flatpaks", str(missing), str(ROOT / "contracts/bluefin-desktop.toml")],
+            ), patch("sys.stderr", new_callable=__import__("io").StringIO) as err:
+                rc = desktop.main()
+        self.assertEqual(rc, 1)
+        self.assertIn("ERROR:", err.getvalue())
+
+    def test_requires_contract_argument(self):
+        with patch.object(desktop.sys, "argv", ["verify", "--compare-flatpaks", "Brewfile"]), \
+                patch.object(desktop.sys, "stderr"):
+            with self.assertRaises(SystemExit) as cm:
+                desktop.main()
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_utah_appends_stay_in_sync_with_configure_services(self):
+        import re
+
+        configure = (ROOT / "scripts/configure-services.sh").read_text()
+        appended = tuple(
+            re.findall(r'echo\s+\'flatpak "([^"]+)"\'\s*>>"\$\{SYSTEM_FLATPAKS\}"', configure)
+        )
+        self.assertEqual(desktop.UTAH_FLATPAK_APPENDS, appended)
 
 
 if __name__ == "__main__":

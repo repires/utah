@@ -1,17 +1,64 @@
-# Utah is a graphical workstation, unlike the Hummingbird server base.
-# Keep these in /usr/lib so bootc's first-boot preset application sees them.
-enable gdm.service
-enable bluetooth.service
-enable firewalld.service
-enable fwupd.service
-enable fwupd-refresh.timer
-enable tailscaled.service
-enable uupd.timer
-enable ublue-system-setup.service
-enable systemd-resolved.service
-enable bootc-unified-storage.service
-enable dconf-update.service
+# Where Utah's desktop disagrees with the Hummingbird server base.
+# Presets are read in lexical order and the first matching line wins, so this
+# file outranks Hummingbird's 80-hummingbird.preset, 90-default.preset and
+# 90-systemd.preset. Everything else follows 98-utah-enable-default.preset
+# (#1233): enabled unless a preset turns it off, as on Dakota. Keep this file to
+# the units the base names; a desktop unit the base does not mention needs no
+# line here.
+
+# Keep the ESP boot manager current on systemd-boot systems (#363). A drop-in
+# gates the service on a boot through systemd-boot, so GRUB and BIOS systems
+# skip it and bootupd keeps managing their grub and shim. Hummingbird's
+# 90-default.preset disables it.
+enable systemd-boot-update.service
+
+# Match Dakota's first-boot menu timeout on systemd-boot (#1728).
+enable ublue-boot-timeout.service
+
+# Time sync is systemd-timesyncd, as on GNOME OS and Dakota (#1228); chrony is
+# not installed. Hummingbird's 90-default.preset disables timesyncd in favour
+# of chronyd. ublue-firstboot-date.path waits for its first sync.
+enable systemd-timesyncd.service
+disable chronyd.service
+
+# Hummingbird's 90-default.preset enables these server units; Dakota does not
+# run them. No multipath on a desktop; lm_sensors is Dakota's
+# 80-lm-sensors.preset.
+disable multipathd.service
+disable lm_sensors.service
+# Dakota's 50-iscsi.preset (#1360). Hummingbird's 90-default.preset enables the
+# initiator sockets, so the disables have to come before it.
+disable iscsi-init.service
+disable iscsi.service
+disable iscsid.service
+disable iscsid.socket
+disable iscsiuio.service
+disable iscsiuio.socket
+disable isnsd.service
+disable isnsd.socket
+# Fedora-only iSCSI units Dakota's open-iscsi does not have; Hummingbird's
+# 90-default.preset enables both. iscsi-starter would start iscsi.service on
+# any machine with recorded nodes, iscsi-onboot marks firmware-booted sessions.
+disable iscsi-starter.service
+disable iscsi-onboot.service
+# GNOME OS's openssh.preset; Hummingbird's 90-default.preset enables sshd.
+# configure-services.sh flips this line for an ENABLE_SSHD=1 debug build.
 disable sshd.service
+# The Hummingbird base's 90-systemd.preset enables getty@.service, and its
+# kargs.d declares console=ttyS0, which is what makes systemd-getty-generator
+# instantiate the serial login on a desktop box. configure-services.sh masks
+# the unit as well. See #103.
+disable serial-getty@ttyS0.service
+# kmscon draws the VT consoles, as on GNOME OS and Dakota (#1237):
+# gnome-build-meta files/kmscon/80-kmscon.preset disables kmscon.service and
+# getty@.service. The factory's kmscon ships no preset, and Hummingbird's
+# 90-systemd.preset enables getty@, so this file turns it off (98 handles
+# kmscon.service); kmsconvt@ is on through enable-by-default.
+# kmsconvt@.service has DefaultInstance=tty1 and Alias=autovt@.service, so
+# logind spawns it on every VT; it falls back to getty@ if kmscon fails.
+disable getty@.service
+# Image updates go through uupd and bootc; configure-services.sh masks the
+# bootc timer too.
 disable rpm-ostree.service
 disable bootc-fetch-apply-updates.timer
 disable bootc-fetch-apply-updates.service

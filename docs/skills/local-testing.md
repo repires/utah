@@ -1,20 +1,20 @@
 ---
 name: local-testing
 version: "1.0"
-last_updated: "2026-09-18"
+last_updated: "2026-12-02"
 id: local-testing
-one_line_purpose: Build, install, and boot Utah locally in a VM or live ISO.
+one_line_purpose: Build, install, and boot Utah locally in a VM or with the gnome-setup install medium.
 entry_point: docs/skills/local-testing.md
 category: testing
 mcp_compliance_level: partial
 optimization_status: draft
 status: active
 dependencies: []
-tags: [qemu, bootc, iso, vm, testing]
+tags: [qemu, bootc, installer, vm, testing]
 description: >-
   Local validation loop: build-ghcr, bootc install to-disk, QEMU/noVNC boot,
-  live ISO boot paths, and Secure Boot strategy. Use when validating changes
-  end-to-end or debugging boot, GDM, or live-session failures.
+  the gnome-setup install medium, and Secure Boot strategy. Use when validating
+  changes end-to-end or debugging boot, GDM, or live-session failures.
 metadata:
   type: runbook
 ---
@@ -22,8 +22,8 @@ metadata:
 # Local testing
 
 The local loop builds the image, installs it to a disposable disk, and boots
-that disk in a VM with a graphical console in the browser. A live ISO path
-covers initial bring-up. Everything runs from the Justfile; the recipe
+that disk in a VM with a graphical console in the browser. The gnome-setup
+install medium covers the install path. Everything runs from the Justfile; the recipe
 comments cited below are the canonical detail -- cite them, do not copy them.
 
 ## Build and boot the installed disk
@@ -83,6 +83,47 @@ stages candidate images automatically in the background outside uupd policy,
 which can inadvertently undo a user rollback (`bootc rollback`) upon subsequent
 reboot (links #17, #101).
 
+### Update from the previous image (`just upgrade-lifecycle`)
+
+Every other E2E installs the image under test fresh, so a change that only
+breaks *updating* a machine someone has lived on is invisible to CI. Two did
+on 2026-12-02: the `/home` bind mount (#1234) stranded `/var/home/...` paths
+on Anaconda layouts, and an empty image `/boot` let systemd-gpt-auto mount
+the ESP over ostree's `/boot`, so `ostree-finalize-staged` failed at shutdown
+and staged updates were silently dropped (bootc-dev/bootc#2622; fixed in
+ostree 2026.7 by ostreedev/ostree#3690).
+
+`scripts/upgrade-lifecycle.py` installs image A to a disposable disk, seeds a
+lived-in home with `iso/scripts/lived-in-home.sh` (a `/home` user, a legacy
+`/var/home` user, bookmarks, a `.desktop` `Exec=`, a wallpaper, an absolute
+symlink and a user extension; `--layout anaconda`, the default, also moves
+the homes to an fstab-mounted `/home` subvolume), switches to B, reboots,
+verifies, rolls back and verifies again. After every reboot the booted digest
+must be the staged one: a dropped update is a `staged-deployment-lost`
+failure, not a clean boot. The guest idles 150 s before staging B
+(`--idle-before-update`): the `/boot` bug only fires once the ESP automount's
+120 s idle timeout has expired, and a harness that updated straight after boot
+passed on the broken image. Evidence is JSON, one record per stage.
+
+```bash
+just upgrade-lifecycle ghcr.io/projectbluefin/utah@sha256:<published> oci-archive:/path/candidate.oci.tar
+```
+
+A is what users run today (pin it by digest); B is a pinned ref or a local
+build saved with `podman save --format oci-archive`. It needs root, KVM,
+QEMU, OVMF and podman. On a host with podman but no QEMU (Karnataka), run
+`--prepare-only` with sudo on the host and `--prepared` inside a container
+that has QEMU. The offline tests are
+`tests/test_an_update_keeps_a_lived_in_machine_working.py`.
+
+CI runs it as the `upgrade-lifecycle` job of `post-testing-e2e.yml`: A is the
+digest `:testing` points at, B the digest under test, evidence uploaded as the
+`upgrade-lifecycle` artifact. It gates promotion (`promote-to-testing` needs
+it) since `:testing` carried the `/boot` fix. When it goes red, read the
+evidence's failed stage: `staged-deployment-lost` and `home-paths` are image
+regressions, `infra` is the runner or QEMU. A re-run after promotion has
+already moved `:testing` to B passes with a warning and no evidence.
+
 ## Composing with local packages
 
 When iterating on package builds locally before publication, use:
@@ -116,133 +157,45 @@ The local OCI ref is not available from the guest's localhost registry, so
 unified-storage service is skipped instead of retrying its registry repull
 forever. Published images omit that argument and keep the service enabled.
 
-## Live ISO (initial bring-up)
+## Secure Boot strategy
 
-The first ISO slice reuses Utah's own kernel, dracut-live, and GNOME image.
-`just iso` builds a single-architecture UEFI live ISO; this first slice proves
-the Utah live boot path, and installer payload integration is intentionally
-the next ISO milestone (comment above `iso` in `Justfile`):
+Every Utah image and the install medium currently need Secure Boot **off**. The
+owner decided on 2026-11-20 that Utah gets signed through Hummingbird and
+Fedora upstream, never with a Utah key or MOK enrollment the way Dakota does.
+The per-component inventory, the evidence and the upstream route for each
+piece are in
+[kernel-cache/references/secure-boot.md](kernel-cache/references/secure-boot.md).
+In short: Fedora shim (Microsoft UEFI CA) loads Fedora GRUB (Fedora CA), which
+is valid, then refuses the kernel, because every flavor boots Utah's rebuilt
+Fedora kernel (`*.utah1`) or the unsigned OGC kernel; and the out-of-tree
+modules (NVIDIA open, v4l2loopback) are unsigned, so lockdown refuses them.
 
-```bash
-just iso testing
-just boot-iso        # QEMU/noVNC live-session validation
-just iso testing 1   # optional live-session SSH diagnostics (debug=1)
-```
+## Install medium (gnome-setup)
 
-The result is `output/utah-live.iso`, assembled with systemd-boot, a
-`UTAH_LIVE` dmsquash-live root, and a serial `UTAH_LIVE_READY` marker. It is
-intended to prove live desktop boot first; bootc-installer/offline payload
-integration is the next ISO milestone. `just boot-iso` boots it with
-QEMU-for-Docker and exposes the noVNC console at the printed URL (comment
-above `boot-iso` in `Justfile`), with TPM, UEFI, and `-snapshot` so nothing
-persists.
-
-### Supported and unsupported boot paths
-
-- **UEFI x86_64 (Supported)**: The live ISO is built strictly for UEFI boot
-  using `systemd-boot` located at `EFI/BOOT/BOOTX64.EFI` on the FAT32 ESP.
-  Dracut locates the live squashfs root via `root=live:LABEL=UTAH_LIVE`.
-  This is the only supported and tested live boot path.
-- **Legacy BIOS/CSM (Unsupported)**: Legacy MBR boot is unsupported. The ISO
-  omits MBR boot sectors and isolinux binaries.
-- **File-backed / Ventoy ISO loopback (Unsupported)**: Tools such as Ventoy
-  or GRUB loopback rely on initramfs hooks to mount the ISO container file from
-  a host filesystem before pivoting to the live root. Utah does not implement
-  custom dracut loopback handlers or a `rd.utah.isofile` locator; `loopback.cfg`
-  is deliberately omitted from the ISO to avoid advertising a non-functional
-  boot path. Media must be written directly to physical drives (e.g. via
-  Fedora Media Writer, `dd`, or balenaEtcher).
-
-### Kernel arguments and SELinux enforcement
-
-Production live boot entries configure:
-`root=live:LABEL=UTAH_LIVE rd.live.image rd.live.overlay.overlayfs=1 enforcing=0 console=ttyS0,115200n8`
-
-- Every kernel argument corresponds to an implemented and tested dracut boot
-  path (`dmsquash-live`, `overlayfs`, and serial console logging).
-- **SELinux policy (Documented Exception)**: The live session runs with
-  SELinux in **Permissive** mode (`enforcing=0`) as an approved documented
-  exception (Issue #22). The squashfs live rootfs is assembled rootless inside
-  `podman unshare`, where `security.selinux` extended attributes cannot be
-  written without root privilege, leaving rootfs files unlabeled. Booting an
-  unlabeled live root in Enforcing mode causes denials in systemd and GDM that
-  hang the live session. Permissive mode remains in place for live media until
-  xattr-preserving squashfs build tooling lands. Installed target systems boot
-  in **Enforcing** mode.
-
-### Secure Boot strategy
-
-- **Live ISO bootloader**: The live image installs `systemd-boot-unsigned`.
-  On hardware with Microsoft UEFI Secure Boot enabled, firmware will reject the
-  unsigned EFI loader unless Secure Boot is temporarily disabled in UEFI setup.
-  Production releases will incorporate Fedora's signed shim (`shimx64.efi`) and
-  a signed bootloader binary.
-- **Custom flavor kernels (`gaming`, `nvidia-gaming`)**: The OGC gaming kernel
-  (`linux-ogc`) is compiled from source and unsigned. Secure Boot systems
-  require either disabling Secure Boot or manually enrolling a Machine Owner Key
-  (MOK) into UEFI NVRAM using `mokutil` (planned tooling; no automated helper
-  currently exists in-tree).
-- **Custom flavor modules (`nvidia`, `nvidia-gaming`)**: Out-of-tree NVIDIA
-  kernel modules compiled against the base or OGC kernel run under kernel
-  lockdown when Secure Boot is active. Unsigned modules fail to load; signing
-  modules with an enrolled MOK key (e.g. via the kernel's `sign-file` utility)
-  is planned for future release pipelines, but currently module signing is not
-  implemented in-tree and Secure Boot must remain disabled.
-
-## Verification
-
-### Encrypted install and screenshot harness
-
-`just luks-test` runs `iso/scripts/luks-e2e.sh` against a debug live ISO
-(`just iso testing 1`). It checks the live GNOME session, installs to a
-disposable LUKS2 disk from the embedded payload, boots without the ISO,
-unlocks the disk, and checks graphical login and extension states.
-Read the recipe and script prerequisites before running it: it creates test
-accounts and requires local QEMU/KVM access, not a production installation.
-
-Passing runs refresh `docs/verification/README.md`, its screenshots, and the
-delimited verification block in the root README. These are historical local
-test records, not proof that the current commit passed CI. In particular,
-local fastfetch capture waits after terminal autostart by default. CI sets
-`UTAH_E2E_REQUIRE_FASTFETCH=1` to require OCR of its completion marker and
-kernel output, and `UTAH_E2E_REQUIRE_SCREENSHOTS=1` to reject missing PNGs.
-CI retains the tested commit/image digest and proposes evidence updates in a
-documentation PR only after all flavors pass. See [ci-workflows.md](ci-workflows.md).
-
-The harness blocks outbound guest networking while retaining loopback-only
-SSH forwards, so installation cannot silently fall back to an online pull.
-For digest-pinned builds, the builder exports the original registry blobs
-through Skopeo's `dir` transport with `--preserve-digests` on both copies.
-Do not export from containers-storage or substitute an OCI archive: the
-former exports uncompressed layers, while the latter can convert manifest
-formats. Either changes the digest and breaks the embedded `image@sha256:...`
-reference. Local tag-based builds may export their local containers-storage.
-A digest-preserving copy failure must fail ISO composition, not fall back to
-a mutable tag.
-The live assembler selects a release from `/usr/lib/modules` and uses its
-matching initramfs. Kernel-core provides that release's `vmlinuz` in the module
-directory, while the OGC installer writes `/boot/vmlinuz-<release>`.
-`iso/scripts/live-kernel.py` supports both paths and resolves symlinks inside
-the mounted image, never against the host root. Do not use `/boot/vmlinuz` or
-another release as a fallback: that can silently pair mismatched boot files.
-It enables sshd through a boot argument on the disposable installed disk,
-never by rebuilding or changing the published image. `UTAH_E2E_RAM` and
-`UTAH_E2E_CPUS` control VM resources (defaults 8192 MiB and four CPUs).
-
-When integrating this harness with newer image-build fixes, retain the
-currently verified package-image digest and available-package contract.
-The older ISO branch's package pin and exclusions must not replace them.
+Utah installs with GNOME STF's gnome-setup driving systemd-sysinstall (owner
+decision, #1569): a raw bootc disk image that boots live with `utah.live` and
+installs by block copy into LUKS2. It is the install Post-Testing E2E gates
+`:testing` on, for every flavor. The fisherman live ISO (`iso/live/`,
+`luks-e2e.sh`, `lifecycle-e2e.sh`) and the tacklebox ISO were removed with
+it.
 
 ```bash
-just check
+sudo just build-ghcr utah testing main   # the image, in root's storage
+sudo just medium testing                 # -> output/medium.raw
 ```
 
-Then the manual runbook, when the change touches the boot path:
-
-```bash
-just build-ghcr utah testing main
-just generate-bootable-image testing
-just boot-vm     # success: GDM appears and GNOME Shell renders in noVNC
-just iso testing
-just boot-iso    # success: live session renders; serial shows UTAH_LIVE_READY
-```
+Boot `output/medium.raw` read-only next to a blank target disk of at least 48
+GB, or write it to a USB stick: `sudo dd if=output/medium.raw of=/dev/sdX
+bs=4M status=progress conv=fsync`, or GNOME Disks' "Restore Disk Image". The
+published `utah-installer-latest.raw.xz` (README) goes onto a stick the same
+way: Fedora Media Writer ("Select .iso file", then the `.raw.xz`; it
+decompresses xz itself), GNOME Disks, Impression, or
+`xz -dc utah-installer-latest.raw.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync`.
+Ventoy and legacy BIOS are unsupported. Build, VM steps, the CI harness
+(`iso/raw/raw_e2e.py`: live boot, GUI install, TPM2 and recovery-key unlock,
+gnome-initial-setup, `bootc switch` and `rollback`), its installed-system
+checks (`iso/scripts/e2e-services.sh` and the others it runs in the guest:
+[installed-system checks](local-testing/references/image-installer.md#installed-system-checks-ported-from-the-fisherman-harness))
+and gotchas: [image-installer](local-testing/references/image-installer.md).
+A candidate in CI: dispatch `build.yml` with `contract_only` and `review_vm`
+([review VM](local-testing/references/iso-review.md)).

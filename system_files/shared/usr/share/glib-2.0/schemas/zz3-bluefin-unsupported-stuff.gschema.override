@@ -1,0 +1,14 @@
+# Default-enabled extensions are Dakota's set, in Dakota's order
+# (projectbluefin/dakota elements/bluefin/shell-extensions/disable-ext-validator.bst).
+# Every other bundled extension stays installed but is opt-in.
+[org.gnome.shell]
+disable-extension-version-validation=true
+enabled-extensions=['caffeine@patapon.info', 'appindicatorsupport@rgcjonas.gmail.com', 'bazaar-integration@kolunmi.github.io', 'blur-my-shell@aunetx', 'dash-to-dock@micxgx.gmail.com', 'fuzzy-application-search@mkhl.codeberg.page', 'gradia-integration@alexandervanhee.github.io', 'gsconnect@andyholmes.github.io', 'custom-command-list@storageb.github.com', 'tilingshell@ferrarodomenico.com']
+
+# GTK3 reads gtk-theme, never color-scheme, so the old Adwaita default left
+# GTK3 apps light in Dark mode (#1342). adw-gtk3 is the default, as on Bluefin
+# (ublue-os/bluefin#5163); ublue-gtk3-theme-sync.service switches it to
+# adw-gtk3-dark and back while it is one of the two. common's zz0 override sets
+# other keys in this schema; this file sorts after it.
+[org.gnome.desktop.interface]
+gtk-theme='adw-gtk3'

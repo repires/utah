@@ -2,7 +2,7 @@
 """Generate the status page's package data from the shipped manifests.
 
 The page must not carry a hand-maintained package list: it would drift from
-packages/bluefin.toml and packages/utah.toml the first time either changed,
+packages/base.toml and packages/utah.toml the first time either changed,
 and a status page that lies is worse than no status page. The grid is built
 from the same functions install-packages.py uses to resolve the real install
 set, so the counts on the page are the counts the image build asks for.
@@ -100,12 +100,12 @@ def unavailable_reasons(overlay: Path) -> dict[str, list[int]]:
                 reasons.setdefault(name, [])
         elif current:
             # Only the explicit "Tracked by" clause counts. The prose also
-            # cites neighbouring issues to draw comparisons -- ppp's entry
-            # names avahi's #104 and nautilus's #100 while being tracked by
-            # #107 -- and scraping every "#123" in the paragraph attributed
-            # all three to ppp. Cross-repository references carry their repo
-            # (utah-packages#112) and are left out: these numbers are rendered
-            # as links into this repository.
+            # cites neighbouring issues to draw comparisons --
+            # grub2-efi-x64-cdboot's entry names utah-packages#238 while being
+            # tracked by #253 -- and scraping every "#123" in the paragraph
+            # attributed both to the entry. Cross-repository references carry
+            # their repo (utah-packages#112) and are left out: these numbers
+            # are rendered as links into this repository.
             for clause in re.findall(r"[Tt]racked by ([^.]*)", body):
                 for number in re.findall(r"(?<![\w-])#(\d+)", clause):
                     for name in current:
@@ -114,9 +114,17 @@ def unavailable_reasons(overlay: Path) -> dict[str, list[int]]:
     return reasons
 
 
-def build(root: Path) -> dict:
+def _date(value: str) -> str:
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {value!r}") from exc
+    return value
+
+
+def build(root: Path, generated_at: str | None = None) -> dict:
     installer = load_installer()
-    base = root / "packages" / "bluefin.toml"
+    base = root / "packages" / "base.toml"
     overlay = root / "packages" / "utah.toml"
     section = installer.section
 
@@ -132,20 +140,20 @@ def build(root: Path) -> dict:
             groups.append({"id": key, "title": title, "blurb": blurb,
                            "transient": key in TRANSIENT, "packages": names})
 
-    # Everything the Bluefin contract asks for that Utah does not override.
+    # Everything the base manifest asks for that Utah's overlay does not override.
     contract = installer.contract(base, overlay, None)
-    bluefin = sorted(name for name in contract if name not in overlay_names)
+    base_names = sorted(name for name in contract if name not in overlay_names)
     groups.insert(0, {
-        "id": "bluefin",
-        "title": "Bluefin contract",
-        "blurb": "Packages Utah installs because Bluefin's own manifest asks "
-                 "for them. This file is a byte-for-byte copy of upstream's.",
+        "id": "base",
+        "title": "Base manifest",
+        "blurb": "Packages Utah installs because its base manifest asks for "
+                 "them. Frozen from Bluefin's base.toml, edited by hand since.",
         "transient": False,
-        "packages": bluefin,
+        "packages": base_names,
     })
 
     return {
-        "generated_at": datetime.now(UTC).strftime("%Y-%m-%d"),
+        "generated_at": generated_at or datetime.now(UTC).strftime("%Y-%m-%d"),
         "generator": "scripts/generate-site-data.py",
         "totals": {
             "installed": len(contract),
@@ -163,9 +171,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=ROOT / "site/data/packages.json")
     parser.add_argument("--check", action="store_true",
                         help="fail if the committed file differs from a fresh build")
+    parser.add_argument("--generated-at", type=_date,
+                        help="YYYY-MM-DD to record instead of today, so reruns on "
+                             "unchanged inputs produce identical output")
     args = parser.parse_args(argv)
 
-    data = build(ROOT)
+    data = build(ROOT, generated_at=args.generated_at)
     rendered = json.dumps(data, indent=2, sort_keys=True) + "\n"
 
     if args.check:

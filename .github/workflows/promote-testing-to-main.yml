@@ -26,17 +26,17 @@ jobs:
     outputs:
       list: ${{ steps.resolve.outputs.list }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: resolve
         run: echo "list=$(python3 scripts/flavors.py images)" >> "$GITHUB_OUTPUT"
 
   promote:
     needs: variants
-    uses: projectbluefin/actions/.github/workflows/reusable-promote-squash.yml@8895d09342174927b950abc75dccd6da2c8ba36f # v1
+    uses: projectbluefin/actions/.github/workflows/reusable-promote-squash.yml@14ec598c245fa5039dbc453b3dbd9a2b027ac3fe # v1
     with:
       registry: ghcr.io/${{ github.repository_owner }}
       variants: ${{ needs.variants.outputs.list }}
       cosign_identity_regexp: >-
-        ^https://github\.com/projectbluefin/utah/\.github/workflows/build\.yml@refs/heads/testing$
+        ^https://github\.com/projectbluefin/actions/\.github/workflows/reusable-build\.yml@[0-9a-f]{40}$
       run_e2e: false
     secrets: inherit

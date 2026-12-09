@@ -1,9 +1,9 @@
 # Utahraptor
 
 <!-- BEGIN E2E VERIFICATION -->
-[![Verified end to end](docs/verification/screenshots/installed-fastfetch.png)](docs/verification/README.md)
+[![Verified install: fastfetch on first boot](https://raw.githubusercontent.com/projectbluefin/utah/35a53edda9f95a5ab282b7da801cc33964a181c8/screenshots/14-first-boot-fastfetch.png)](https://github.com/projectbluefin/utah/tree/35a53edda9f95a5ab282b7da801cc33964a181c8)
 
-*Verified end to end on 2026-09-06T18:12:30Z: installed to a LUKS2-encrypted disk, unlocked at the Plymouth prompt, and logged in to a GNOME session — the shot above is fastfetch inside that booted install. Full record and more screenshots in [docs/verification](docs/verification/README.md), refreshed by `just luks-test`.*
+*gnome-setup install test passed for commit `6b3442ad1393`. [CI run](https://github.com/projectbluefin/utah/actions/runs/48222480413) also runs independent desktop tests that do not gate this record; every flavor installed, booted, switched and rolled back; [screenshots and provenance](https://github.com/projectbluefin/utah/tree/35a53edda9f95a5ab282b7da801cc33964a181c8).*
 <!-- END E2E VERIFICATION -->
 
 †Utahraptor ostrommaysi
@@ -12,115 +12,114 @@ Bluefin built on Fedora Hummingbird. The more ... civilized murder machine.
 
 > Your day keeps getting worse. Why are there more.
 
-![alt](https://github.com/user-attachments/assets/56428338-54a0-4376-a53b-5f02f8b101a1)
-
-**Experimental pre-alpha** — the image builds, boots, and reaches GDM in local
-QEMU validation. No image has been published to a registry, there is no
-installer payload, and no ISO has been released. Nothing here is ready to run on
-a machine you care about. [Filing
+**Experimental pre-alpha** — the image builds, boots, and installs end to
+end in QEMU validation: the live medium boots, GNOME STF's gnome-setup
+installs it by block copy into a LUKS2 disk, and every flavor's installed
+system boots to gnome-initial-setup and a GNOME session, then switches and
+rolls back with bootc (verified record: [verification](https://github.com/projectbluefin/utah/tree/verification)).
+Testing container images and install media are available for hardware testing,
+but nothing here is ready to run on a machine you care about yet. [Filing
 issues](https://github.com/projectbluefin/utah/issues) is the whole point.
 
 ## What it is
 
-[Bluefin](https://projectbluefin.io) built on [Fedora
-Hummingbird](https://packages.redhat.com), which supplies a hardened, fast-moving
-bootable base and no desktop at all. Utah adds the desktop: Bluefin's package
-contract on top, and the GNOME 51 stack built from source because neither
-Hummingbird nor a Fedora release ships it.
+[Bluefin](https://projectbluefin.io) built on
+[Fedora Hummingbird](https://fedoramagazine.org/fedora-hummingbird-linux-taking-the-hummingbird-model-to-the-full-os/) —
+a minimal, hardened bootable container base that ships without a desktop. Utah
+adds the Bluefin experience and a GNOME 51 desktop compiled from upstream
+source.
 
-<img src="https://github.com/user-attachments/assets/962af585-6e2a-4038-ac14-8e54a3189420" alt="alt" width="40%">
+![Utahraptor size comparison: three specimen silhouettes compared with a human](https://github.com/user-attachments/assets/56428338-54a0-4376-a53b-5f02f8b101a1)
 
-Two repositories, the way `common` and `brew` already work:
+Utah is built across two repositories:
 
 | Repository | What it does |
-|---|---|
-| [`projectbluefin/utah`](https://github.com/projectbluefin/utah) | This one. Composes the image. |
-| [`projectbluefin/utah-packages`](https://github.com/projectbluefin/utah-packages) | Builds GNOME 51 and the rest of the desktop stack from verified upstream sources, and publishes them as an OCI image. |
+| --- | --- |
+| [`projectbluefin/utah`](https://github.com/projectbluefin/utah) | Assembles the bootable OS image and live ISO. |
+| [`projectbluefin/utah-packages`](https://github.com/projectbluefin/utah-packages) | Compiles GNOME 51 and desktop packages from source into an OCI repository. |
 
-## Image streams
+## Download and image streams
 
-| Tag | Stream | What it is |
-| ---: | ---: | ---: |
-| `:testing` | Dev | Built from `testing`, advanced only after end-to-end validation. |
-| `:stable` | Stable | Promoted from `:testing`. |
+- **Install medium (gnome-setup, AMD / Intel, Secure Boot off):** [`utah-installer-latest.raw.xz`](https://projectbluefin.dev/utah-installer-latest.raw.xz) ([SHA-256 checksum](https://projectbluefin.dev/utah-installer-latest.raw.xz-CHECKSUM), [checksum signature](https://projectbluefin.dev/utah-installer-latest.raw.xz-CHECKSUM.sigstore.json)), built monthly from `:stable` by projectbluefin/dakota-iso and published only after its GUI install test passes on that digest — an xz-compressed raw disk image that boots live and installs with GNOME STF's gnome-setup ([docs/adr/0001](https://github.com/projectbluefin/utah/blob/main/docs/adr/0001-image-based-installer.md)), baked Flatpaks included.
 
-Four flavors per stream — `utah`, `utah-nvidia`, `utah-gaming`,
-`utah-nvidia-gaming` — matching Bluefin's. `config/flavors.json` is the single
-source for that set, for the promote and release matrices, and for whether the
-kernel cache image gets built at all.
+  Write it to a USB stick (everything on the stick is erased) with
+  [Fedora Media Writer](https://flathub.org/apps/org.fedoraproject.MediaWriter):
+  choose "Select .iso file" and pick the `.raw.xz`; it decompresses the xz
+  itself. GNOME Disks ("Restore Disk Image") and
+  [Impression](https://flathub.org/apps/io.gitlab.adhami3310.Impression) take
+  the `.raw.xz` too. To verify the download and write it from a terminal:
 
-**None of these are published yet.** The tags above describe what the pipeline
-is built to produce, not something you can pull today.
+  ```sh
+  # Download the medium, its checksum and the checksum's keyless signature.
+  base=https://projectbluefin.dev/utah-installer-latest.raw.xz
+  curl -L -O "$base" -O "$base-CHECKSUM" -O "$base-CHECKSUM.sigstore.json"
+  # The checksum was signed by dakota-iso's publish workflow on main.
+  cosign verify-blob utah-installer-latest.raw.xz-CHECKSUM \
+    --bundle utah-installer-latest.raw.xz-CHECKSUM.sigstore.json \
+    --certificate-identity https://github.com/projectbluefin/dakota-iso/.github/workflows/publish-utah-installer.yml@refs/heads/main \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  sha256sum -c utah-installer-latest.raw.xz-CHECKSUM
+  # Decompress straight onto the USB stick (replace /dev/sdX).
+  xz -dc utah-installer-latest.raw.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+  ```
+- **Same medium as an ISO (Secure Boot off):** [`utah-installer-latest.iso`](https://projectbluefin.dev/utah-installer-latest.iso) ([SHA-256 checksum](https://projectbluefin.dev/utah-installer-latest.iso-CHECKSUM), [checksum signature](https://projectbluefin.dev/utah-installer-latest.iso-CHECKSUM.sigstore.json)), published with the `.raw.xz` after its install test passes booted as a CD-ROM and as a USB disk. It is a hybrid ISO (El Torito, shim → systemd-boot; #1404) for tools and virtual machines that expect an ISO; write it to a USB stick as-is with Fedora Media Writer or `sudo dd if=utah-installer-latest.iso of=/dev/sdX bs=4M status=progress conv=fsync`. It is uncompressed and about 9.5 GB, so it does not fit on a DVD. Verify its checksum the same way as the `.raw.xz` (`cosign verify-blob` and `sha256sum -c` with `iso` in place of `raw.xz`).
+- **Testing-channel install medium:** [`ghcr.io/projectbluefin/utah-installer`](https://github.com/projectbluefin/utah/pkgs/container/utah-installer) (`testing` tag), the same medium built weekly and on demand from `:testing`, published as a zstd-compressed OCI artifact. The GUI writers above do not decode zstd, so write it from a terminal; `--long=31` is required because it was compressed with it:
 
-## Package parity with Bluefin
+  ```sh
+  oras pull ghcr.io/projectbluefin/utah-installer:testing
+  sha256sum -c medium.zst.sha256
+  zstd -dc --long=31 medium.zst | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+  ```
+- **Retired live ISO:** `utah-live-latest.iso` (fisherman installer) is retired: Utah removed fisherman in #1578 (#1569), so the ISO is no longer tested and dakota-iso no longer rebuilds it on schedule. Use the install medium above.
+- **Live versions & downloads:** [docs.projectbluefin.io/utah](https://docs.projectbluefin.io/utah)
 
-`packages/bluefin.toml` is a byte-for-byte copy of Bluefin's `base.toml` at the
-upstream revision pinned in `packages/.bluefin-parity-ref`, and CI diffs it
-against that exact revision on every run, so local drift fails the build rather
-than being noticed later.
+Downloads on projectbluefin.dev are built by
+[`projectbluefin/dakota-iso`](https://github.com/projectbluefin/dakota-iso), the
+repository that builds the install media for Utah and Dakota. Verify every
+download against its checksum before use.
+
+Like Bluefin, Utah builds four hardware flavors (`utah`, `utah-nvidia`,
+`utah-gaming`, `utah-nvidia-gaming`) from `config/flavors.json`:
+
+| Tag | Stream | Status |
+| ---: | ---: | :--- |
+| `:testing` | Testing | Published at `ghcr.io/projectbluefin/utah:testing` after every flavor passes the gnome-setup install test and the testsuite. |
+| `:stable` | Stable | Rolling tag, moved from `:testing` on each promotion to `main` after the release gate passes on the exact candidate digests, and by a daily check once `:stable` is over a week old and `:testing` has moved on. Pre-alpha like everything here. |
+
+## Parity with Dakota
+
+Utah's parity target is [Dakota](https://github.com/projectbluefin/dakota), the
+Bluefin built on GNOME OS (`ghcr.io/projectbluefin/dakota:testing`).
+[`baselines/GAP.md`](baselines/GAP.md) lists every user-visible file Dakota
+ships that Utah lacks, and each one is triaged in `baselines/triage.toml`;
+structural differences (bootloader, security framework, swap, shells, service
+policy) are tracked under [#1236](https://github.com/projectbluefin/utah/issues/1236).
+
+`packages/base.toml` is Utah's own base manifest. It started as a copy of
+Bluefin's `base.toml` and is now edited by hand as Dakota parity work lands.
 
 | | count |
 | --- | --- |
-| Bluefin contract installed | **61** |
-| Utah additions (GNOME 51, desktop services) | 12 |
-| Genuinely unavailable | **4** |
-
-The install writes its resolved list to `/usr/share/utah/contract.txt` and the
-verify step asserts *that file*, so the two cannot disagree.
-
-
+| Base manifest installed | **57** |
+| Utah additions (GNOME 51, base-image parity, device firmware, desktop services) | 377 |
+| Genuinely unavailable | **5** |
 
 ## Known gaps
 
-This is the honest list, and it is why the label above says pre-alpha.
+Why this is still pre-alpha:
 
-- **Nothing is published.** No image, no ISO artifact, no installer. A live
-  ISO builds locally (`just iso`); installer payload integration is the next
-  ISO milestone.
-- **Live media boot paths and Secure Boot.** Live media requires UEFI boot;
-  legacy BIOS and file-backed/Ventoy booting are explicitly unsupported (flash
-  directly using Fedora Media Writer or `dd`). As a documented exception
-  (Issue #22), live media runs SELinux in Permissive mode (`enforcing=0`)
-  because rootless container squashfs generation cannot preserve SELinux xattrs;
-  installed target systems boot Enforcing normally. Because the live environment
-  currently uses `systemd-boot-unsigned`, Secure Boot must be disabled in firmware
-  to boot the live media until signed shim integration is complete. Custom OGC
-  kernels and NVIDIA modules similarly require MOK enrollment or Secure Boot
-  disabled.
-- **Cross-vendor switch and update timers (`bootc-fetch-apply-updates`).**
-  Switching to Utah from Bluefin or other bootc images carries Bluefin's
-  `/etc/systemd/system/timers.target.wants/bootc-fetch-apply-updates.timer`
-  symlink across ostree's 3-way `/etc` merge. Utah masks
-  `bootc-fetch-apply-updates.timer` and `bootc-fetch-apply-updates.service` in
-  both `/etc` and `/usr/lib/systemd/system/` (and presets them to disabled) so
-  background auto-updates do not bypass `uupd` policy or silently undo a
-  rollback (`bootc rollback`). Switchers should verify with
-  `systemctl is-enabled bootc-fetch-apply-updates.timer` and can re-assert the
-  mask (`systemctl mask --now bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service`)
-  if a merged `/etc` wants symlink remains on disk (links #17, #101).
-- **The NVIDIA and gaming flavors are unproven.** The OGC kernel compiles with
-  `sched_ext` and `binderfs` genuinely enabled, and the NVIDIA open module
-  compiles for the base kernel. The module against the OGC kernel, the driver
-  installer flags, and the flavored builds pulling the kernel cache image have
-  not yet all passed in one run.
-- **`pipewire-libs-extra` is missing.** It was never a Fedora package; it exists
-  only in negativo17's `fedora-multimedia`, which Bluefin enables for its whole
-  install.
-- **Codec support differs.** Twelve `[multimedia_overrides]` names are packages
-  Fedora already ships and Bluefin *replaces* with negativo17 builds. Utah
-  installs Fedora's. Nothing is absent from the image; hardware-accelerated
-  codecs are what differ. `utah-packages` already builds several of them, so
-  this closes when Utah consumes that overlay.
-- **The image is still pre-alpha.** The digest-pinned `utah-packages` OCI
-  repository is consumed and the local QEMU image reaches GDM and GNOME Shell.
-- **CUDA is deliberately excluded** — 7.68 GB installed. Use the NVIDIA
-  container toolkit, which is included, and run CUDA in a container.
+- **Disable Secure Boot.** No flavor boots with Secure Boot on yet. Every flavor runs Fedora's kernel rebuilt with a btrfs fs-verity fix, and that rebuild is not Fedora-signed. The gaming flavors' OGC kernel, the NVIDIA module and `v4l2loopback` are unsigned too. Utah will not sign them with its own key or ask you to enroll a MOK. Signing comes from upstream instead: the kernel fix going into Fedora's signed kernel, and signed systemd-boot and kernel modules through Hummingbird (#1225, #1379, #1380, #1381). Boot via UEFI with Secure Boot off, and write the install medium straight to the USB stick with Fedora Media Writer, GNOME Disks, Impression or `dd` (Ventoy and legacy BIOS are unsupported). The live session runs SELinux permissive; installed systems run Enforcing. Run `ujust secure-boot-status` on an installed system to see what it actually trusts, and `ujust check-anticheat` to see which anti-cheat requirement it misses.
+- **Switching from another `bootc` image.** Ostree's 3-way `/etc` merge can carry over `bootc-fetch-apply-updates.timer` from another image. Utah masks `bootc-fetch-apply-updates` so background updates go through `uupd` instead of silently undoing a `bootc rollback`. After switching, check `systemctl is-enabled bootc-fetch-apply-updates.timer`.
+- **Coming from Bluefin: two tools are gone.** Utah follows Dakota, so two things Bluefin ships are not in the image. Time sync is `systemd-timesyncd`, not chrony: there is no `chronyc`, so use `timedatectl timesync-status` (#1228). Input Remapper is replaced by [kanata](https://github.com/jtroo/kanata) and `ydotool` (#1222), and your Input Remapper presets do not carry over. Kanata has no GUI: write a config to `/etc/kanata/kanata.kbd`, then run `sudo systemctl enable --now kanata`.
+- **Updates from `testing-20261202` are silently dropped on ostree installs.** On that image, an update or `bootc switch` is staged, then lost at shutdown (bootc-dev/bootc#2622). If `/proc/cmdline` contains `ostree=`, run `sudo systemctl mask boot.automount && systemctl reboot` once, then update; once you are on a newer image, `sudo systemctl unmask boot.automount`. Composefs installs (`composefs=` in `/proc/cmdline`) are not affected; do not mask there.
+- **Bootloader updates.** Systems on `systemd-boot` update their EFI partition via `bootctl` (`systemd-boot-update.service`), so `bootupctl status` intentionally shows no components. Check `bootctl status` instead.
+- **Hardware, codecs, and drivers need real-world testing.** Intel/Linux Wi-Fi firmware and Intel media drivers are included, and the OGC kernel (`sched_ext`, `binderfs`) and open NVIDIA module compile, but hardware video decoding, Wi-Fi, and gaming flavors still need testing on physical machines (#383).
+- **The Wi-Fi password prompt can freeze the desktop on some laptops.** On at least one Intel AX201 machine, typing into the desktop's Wi-Fi password dialog stops GNOME Shell responding; the kernel and Wi-Fi stack keep running. Connect from a terminal instead: `sudo nmcli --ask device wifi connect <SSID>` (#354).
+- **CUDA is excluded** to save 7.68 GB in the base image. Use the included NVIDIA Container Toolkit to run CUDA inside containers.
+- **Dakota parity is incomplete.** Dakota boots through systemd-boot with a signed chain, which Utah does not have yet (#1225), and it confines with AppArmor where Utah keeps SELinux by owner decision (#1226). For the smaller gaps that remain, see [`baselines/GAP.md`](baselines/GAP.md) and #1236.
 
-See the [open issues](https://github.com/projectbluefin/utah/issues) for where
-things stand.
+See the [open issues](https://github.com/projectbluefin/utah/issues) to track progress or report bugs.
 
-## Contributing or building from source
+## Contributing
 
-See [docs/building.md](docs/building.md) for how to build the image locally,
-and [docs/skills/](docs/skills/) for the deep documentation. Agents start at
-[AGENTS.md](AGENTS.md).
+See [docs/building.md](docs/building.md) to build locally, [docs/skills/](docs/skills/) for architecture docs, and [AGENTS.md](AGENTS.md) for agent rules.

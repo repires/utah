@@ -1,0 +1,141 @@
+# Utah's base package manifest. Utah owns it and edits it by hand.
+#
+# It began as a byte-for-byte copy of projectbluefin/bluefin
+# build_files/packages/base.toml at bb63fd1667eb84209e0af2cc3772ca96e8f6bda9
+# (2026-09-17) and was frozen there: Bluefin classic is no longer a parity
+# target and nothing syncs this file. Dakota (projectbluefin/dakota) is the
+# parity target; baselines/GAP.md lists what Dakota ships that Utah lacks,
+# and package adds and removes follow from that. Utah-only additions and
+# blocked packages still belong in packages/utah.toml.
+# Read by scripts/install-packages.py and scripts/verify-rpm-contract.py.
+#
+# Sections:
+#   [multimedia_overrides]   packages synced from fedora-multimedia repo
+#   [fedora]                 base Fedora packages, all versions
+#   [fedora_v43]             additions for Fedora 43 only
+#   [fedora_v44]             additions for Fedora 44 only
+#   [excluded]               packages removed from the base image
+
+[multimedia_overrides]
+# Replace mesa and friends with less-crippled versions from negativo17/fedora-multimedia.
+# Versions are pinned with `dnf5 versionlock` after install.
+packages = [
+    "intel-gmmlib",
+    "intel-mediasdk",
+    "intel-vpl-gpu-rt",
+    "libheif",
+    "libva",
+    "libva-intel-media-driver",
+    "mesa-dri-drivers",
+    "mesa-filesystem",
+    "mesa-libEGL",
+    "mesa-libGL",
+    "mesa-libgbm",
+    "mesa-vulkan-drivers",
+]
+
+[fedora]
+# Base packages from Fedora repos — common to all supported Fedora versions.
+packages = [
+    "adw-gtk3-theme",
+    "adwaita-fonts-all",
+    "alsa-firmware",
+    "alsa-tools-firmware",
+    "anaconda-live",
+    "bootc",
+    "bootupd",
+    "ddcutil",
+    "distrobox",
+    "dracut-live",
+    "evtest",
+    "fastfetch",
+    "firewall-config",
+    "fish",
+    "flatpak-spawn",
+    "fzf",
+    "gcc",
+    "gcc-c++",
+    "git-credential-libsecret",
+    "gnome-ponytail-daemon",
+    "gnome-tweaks",
+    "google-noto-sans-cjk-vf-fonts",
+    "grub2-efi-x64-cdboot",
+    "gum",
+    "gvfs-nfs",
+    "ibus-mozc",
+    "ibus-unikey",
+    "igt-gpu-tools",
+    "isomd5sum",
+    "just",
+    "libappindicator-gtk3",
+    "libayatana-appindicator-gtk3",
+    "libblockdev-btrfs",
+    "libblockdev-dm",
+    "libblockdev-lvm",
+    "libblockdev-mpath",
+    "libcamera-gstreamer",
+    "libcamera-tools",
+    "libratbag-ratbagd",
+    "libva-utils",
+    "libxcrypt-compat",
+    "livesys-scripts",
+    "make",
+    "mesa-libGLU",
+    "mozc",
+    "nautilus-gsconnect",
+    "openrgb-udev-rules",
+    "openssh-askpass",
+    "pipewire-libs-extra",
+    "ppp",
+    "python3-gnome-ponytail-daemon",
+    "slitherer",
+    "squashfs-tools",
+    "switcheroo-control",
+    "waypipe",
+    "wireguard-tools",
+    "wl-clipboard",
+    "xdg-terminal-exec",
+    "xorriso",
+    "zenity",
+]
+
+[fedora_v43]
+packages = [
+    "gnupg2-scdaemon",
+]
+
+[fedora_v44]
+packages = [
+    "gnupg2-scdaemon",
+]
+
+[excluded]
+# Packages removed from the base image — conflicts with or replaced by image content.
+packages = [
+    # Hummingbird's base ships chrony; Utah syncs time with systemd-timesyncd
+    # as GNOME OS and Dakota do (#1228).
+    "chrony",
+    # Dakota ships neither containerd nor runc; containers run on podman and
+    # crun (#1232). runc only ever arrived as containerd's dependency.
+    "containerd",
+    "runc",
+    "default-fonts-cjk-sans",
+    "fedora-bookmarks",
+    "fedora-chromium-config",
+    "fedora-chromium-config-gnome",
+    "fedora-third-party",
+    "firefox",
+    "firefox-langpacks",
+    "gnome-extensions-app",
+    "gnome-shell-extension-background-logo",
+    "gnome-software",
+    "gnome-software-rpm-ostree",
+    "gnome-terminal-nautilus",
+    "google-noto-sans-cjk-fonts",
+    # oo7 is the Secret Service, as on Dakota (#1227; packages/utah.toml).
+    "gnome-keyring",
+    "gnome-keyring-pam",
+    "podman-docker",
+    "totem-video-thumbnailer",
+    "yelp",
+]
