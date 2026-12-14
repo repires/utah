@@ -81,12 +81,17 @@ no debug kernels, debuginfo, UKI, tools or headers. The release gains
 `.1.utah1` (`7.3.5-200.1.utah1.fc44`), which sorts above Fedora's build and
 below any later one.
 
-Koji deletes the signed copy once a newer kernel supersedes it (7.3.3's was
-gone by 2026-11-24), so the pinned kernel can then only be a cache hit: any
-edit that changes the cache tag fails with `curl: (22) ... 404`. A Renovate
-`BASE_IMAGE` bump that changes the kernel cannot pass by itself. Move
-`FEDORA_KERNEL_VERSION`, `FEDORA_KERNEL_RELEASE` and the SRPM SHA-256 (after
-`rpmkeys --checksig` against the committed key) in the same pull request.
+Koji deletes the signed copy (`data/signed/`) once a newer kernel supersedes
+it (7.3.3's was gone by 2026-11-24, 7.3.5's by 2026-12-03, #1835), but keeps
+the unsigned source RPM and the signature header it cut the signed copy from
+(`data/sigcache/<key id>/src/<srpm>.sig`). So `build` downloads those two and
+splices the header in place of the unsigned one, as Koji does when it writes a
+signed copy: the result is the signed SRPM byte for byte, still checked against
+the recorded SHA-256 and with `rpmkeys --checksig`. A Renovate `BASE_IMAGE`
+bump that changes the kernel still cannot pass by itself. Move
+`FEDORA_KERNEL_VERSION`, `FEDORA_KERNEL_RELEASE` and the SRPM SHA-256 (of the
+spliced file, after `rpmkeys --checksig` against the committed key) in the
+same pull request.
 
 The builder installs the result, with its `kernel-devel`, before the NVIDIA
 step, so the module is built for the kernel the images boot. The final stage
@@ -95,7 +100,10 @@ tree), so everything built `FROM` the cache -- the Containerfile's
 v4l2loopback stage included -- sees it as the base kernel. `kernel-devel`
 stays in `/utah-cache/fedora-kernel/`, where `install-v4l2loopback.sh` and
 `install-nvidia.sh` take it. `install-v4l2loopback.sh` falls back to Koji's
-signed path; `install-nvidia.sh` has no Koji fallback and fails if the cache
+unsigned `<arch>/<rpm>` plus its `data/sigcache/<key id>/<arch>/<rpm>.sig`
+signature header (spliced and checked with `rpmkeys --checksig` against the
+committed Fedora 44 key, because Koji prunes `data/signed/` for superseded
+kernels); `install-nvidia.sh` has no Koji fallback and fails if the cache
 lacks it. The Containerfile runs `utah-install-fedora-kernel check` first, so
 a build on the pristine Hummingbird base fails instead of shipping the bug.
 

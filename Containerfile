@@ -3,26 +3,26 @@ ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:7ab39d8c45
 # Keep this pin in Utah so an image build is reproducible and can be reviewed
 # against the exact package set it consumes.
 ARG PACKAGE_IMAGE=ghcr.io/projectbluefin/utah-packages
-ARG PACKAGE_IMAGE_SHA=sha256:6ca30dba339b168a3529fb54f0011f103e9623c8645c1c213459fa676200e873
+ARG PACKAGE_IMAGE_SHA=sha256:a1d160d461c3baba3711899dab4139036c40b33f45572d50a6f530eaf701ddc9
 # CI keeps PACKAGE_IMAGE_SHA pinned. PACKAGE_IMAGE_REF supports a local image
 # in containers-storage, where no registry digest is available.
 ARG PACKAGE_IMAGE_REF=${PACKAGE_IMAGE}@${PACKAGE_IMAGE_SHA}
 ARG COMMON_IMAGE=ghcr.io/projectbluefin/common
-ARG COMMON_IMAGE_SHA=sha256:08efdeac8d2c68a6e941f9b030f2a582bc993917dbb0a10e7d0f0b1f7383c6e4
+ARG COMMON_IMAGE_SHA=sha256:5fd065af26b34667ceec1853533d5d34bfb64931c6060c9fb48be9b64a69e9bd
 ARG COMMON_IMAGE_REF=${COMMON_IMAGE}@${COMMON_IMAGE_SHA}
 ARG BREW_IMAGE=ghcr.io/ublue-os/brew
-ARG BREW_IMAGE_SHA=sha256:24e334c634da33caac0b4e740780477195a1ef23651810edd89e3da3a519cd75
+ARG BREW_IMAGE_SHA=sha256:76e03a8e391b7a333fa9a857ba930e9b8d95c674418db3d09888ce972382db88
 # Bluefin wallpapers, taken straight from the artwork repository's own image
 # rather than only through Common's pin of it, so wallpaper freshness does not
 # wait on a Common release. It is the multi-arch index digest: the contents are
 # architecture-independent. Renovate keeps it current like the pins above.
 ARG WALLPAPERS_IMAGE=ghcr.io/projectbluefin/bluefin-wallpapers-gnome
-ARG WALLPAPERS_IMAGE_SHA=sha256:b4444f805e3aaee308dc2c3309ea24838cd6a71effeb6bbc13267f05a10f0b1c
+ARG WALLPAPERS_IMAGE_SHA=sha256:e8cf0f17d734099cf1381e8108518273493e258f11936831faadc924cd46b5b5
 # Generic shell for the throwaway artwork stage: Red Hat Hardened Images'
 # signed core-runtime builder (bash, curl, coreutils, dnf), pinned to its
 # multi-arch index digest. CI verifies the signature against Red Hat's key
 # (`just verify-rhhi-signatures`); Renovate bumps it like the pins above.
-ARG ARTWORK_BUILDER_IMAGE=registry.access.redhat.com/hi/core-runtime:latest-builder@sha256:bf059f7a4211011247cc44fb4479420f8ff5f95bf3f1d0e6dc524d4501d03452
+ARG ARTWORK_BUILDER_IMAGE=registry.access.redhat.com/hi/core-runtime:latest-builder@sha256:11e32949ab49ef7437c8494a0e9da025e7e5d632222bc8ee22c49708f9e64a6b
 
 FROM ${COMMON_IMAGE_REF} AS common
 FROM ${BREW_IMAGE}@${BREW_IMAGE_SHA} AS brew
@@ -341,13 +341,13 @@ ARG GNOME_EXTENSION_PROVENANCE
 # Production images keep SSH closed; local VM diagnostics can opt in with
 # ENABLE_SSHD=1, following tunaOS's debug-image convention.
 ARG ENABLE_SSHD=0
-# Renovate can update this pinned release independently of the base image.
-# The version follows Dakota's elements/bluefin/uupd.bst (its x86_64 source).
-# UUPD_SHA256 is the x86_64 tarball digest from the release's published
-# uupd_<version>_checksums.txt; a mutable download that executed in the image
-# is otherwise unverified. Both move together, so Renovate updates both.
-ARG UUPD_VERSION=v1.5.5
-ARG UUPD_SHA256=d8d420a153de11589abad3292eef2131a75ac3487414065a2661a558ef0d027c
+# This pinned release is bumped by hand: no Renovate manager tracks it.
+# The version follows Dakota's elements/bluefin/uupd.bst (its x86_64 source),
+# so bump it when Dakota does. UUPD_SHA256 is the x86_64 tarball digest from
+# the release's published uupd_<version>_checksums.txt; a mutable download
+# that executed in the image is otherwise unverified. Change both together.
+ARG UUPD_VERSION=v1.5.10
+ARG UUPD_SHA256=40478a7d2fef3048981f90cc7b4617c681340b1cf390e7c74e86c44015393c27
 # The units, uupd-manual.service, the polkit rule and /etc/uupd/config.json
 # are Dakota's (elements/bluefin/uupd.bst), installed by the factory's
 # dakota-config-uupd package; only the binary is downloaded here.
